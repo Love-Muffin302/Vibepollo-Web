@@ -55,6 +55,7 @@ async function installBrowserStreamFixtures(
   );
   await page.addInitScript(() => {
     const inputMessages: unknown[] = [];
+    const reliableInputMessages: unknown[] = [];
     const hapticEffects: unknown[] = [];
     const gamepad = {
       axes: [0.5, 0, 0, 0],
@@ -87,17 +88,24 @@ async function installBrowserStreamFixtures(
       __browserStreamGamepad: gamepad,
       __browserStreamHaptics: hapticEffects,
       __browserStreamInputs: inputMessages,
+      __browserStreamReliableInputs: reliableInputMessages,
     });
 
     class FakeDataChannel {
+      label: string;
       readyState = 'connecting';
       onopen: (() => void) | null = null;
       onclose: (() => void) | null = null;
       onerror: (() => void) | null = null;
       onmessage: ((event: { data: string }) => void) | null = null;
+      constructor(label: string) {
+        this.label = label;
+      }
       send(payload: string): void {
         try {
-          inputMessages.push(JSON.parse(payload));
+          const message: unknown = JSON.parse(payload);
+          inputMessages.push(message);
+          if (this.label === 'input-reliable') reliableInputMessages.push(message);
         } catch {
           // The fixture only needs to observe JSON input messages.
         }
@@ -113,20 +121,22 @@ async function installBrowserStreamFixtures(
       onconnectionstatechange: (() => void) | null = null;
       onicecandidate: ((event: { candidate: null }) => void) | null = null;
       ontrack: ((event: unknown) => void) | null = null;
-      private readonly channel = new FakeDataChannel();
+      private readonly channels: FakeDataChannel[] = [];
       private statsCount = 0;
 
       addTransceiver(): { setCodecPreferences: () => void } {
         return { setCodecPreferences: () => undefined };
       }
 
-      createDataChannel(): FakeDataChannel {
-        Object.assign(window, { __browserStreamInputChannel: this.channel });
+      createDataChannel(label: string): FakeDataChannel {
+        const channel = new FakeDataChannel(label);
+        this.channels.push(channel);
+        if (label === 'input') Object.assign(window, { __browserStreamInputChannel: channel });
         window.setTimeout(() => {
-          this.channel.readyState = 'open';
-          this.channel.onopen?.();
+          channel.readyState = 'open';
+          channel.onopen?.();
         }, 0);
-        return this.channel;
+        return channel;
       }
 
       async createOffer(): Promise<RTCSessionDescriptionInit> {
@@ -186,7 +196,7 @@ async function installBrowserStreamFixtures(
 
       close(): void {
         this.connectionState = 'closed';
-        this.channel.close();
+        for (const channel of this.channels) channel.close();
       }
     }
 
@@ -943,4 +953,426 @@ test('v2 touch drag survives secondary capture loss and releases on cancellation
     'mouse_move',
     'mouse_up',
   ]);
+});
+
+type InputRecord = Record<string, unknown> & { type: string };
+
+async function inputMessages(page: Page, types: string[], reliableOnly = false) {
+  const messages: InputRecord[] = await page.evaluate(
+    (reliableOnly) =>
+      (window as any)[reliableOnly ? '__browserStreamReliableInputs' : '__browserStreamInputs'],
+    reliableOnly,
+  );
+  return messages.filter((message) => types.includes(message.type));
+}
+
+async function startStream(page: Page, options: BrowserStreamFixtureOptions = {}) {
+  await installBrowserStreamFixtures(page, options);
+  await page.goto('/v2/stream');
+  await page.getByRole('checkbox', { name: 'Auto Fullscreen' }).uncheck();
+  await page.getByRole('button', { name: 'Start browser stream', exact: true }).click();
+  await expect(page.locator('.stream-stage__input-status')).toHaveAttribute('data-ready', 'true');
+}
+
+test.describe('v2 mouse capture', () => {
+  const mouseTypes = ['mouse_move', 'mouse_move_relative', 'mouse_down', 'mouse_up', 'wheel'];
+  type MouseState = Pick<PointerEventInit, 'button' | 'buttons' | 'movementX' | 'movementY'>;
+
+  async function fakePointerLock(page: Page, refuse = false) {
+    await page.addInitScript((refuse) => {
+      let locked: Element | null = null;
+      const requests: unknown[] = [];
+      const change = (element: Element | null) => {
+        locked = element;
+        document.dispatchEvent(new Event('pointerlockchange'));
+      };
+      Object.assign(window, { __pointerLockRequests: requests });
+      Object.defineProperty(Document.prototype, 'pointerLockElement', {
+        configurable: true,
+        get: () => locked,
+      });
+      Element.prototype.requestPointerLock = async function (options?: PointerLockOptions) {
+        requests.push(options ?? null);
+        if (refuse) throw new DOMException('Refused', 'SecurityError');
+        change(this);
+      };
+      Document.prototype.exitPointerLock = () => {
+        window.setTimeout(() => change(null), 0);
+      };
+    }, refuse);
+  }
+
+  /** Playwright cannot produce the movement of a locked pointer, so dispatch it. */
+  async function capturedMouse(page: Page, type: string, state: MouseState) {
+    const init = { bubbles: true, cancelable: true, pointerType: 'mouse', ...state };
+    await page.locator('.stream-surface').dispatchEvent(type, init);
+  }
+
+  const notice = (page: Page) => page.locator('.stream-surface__notice');
+  const captureSetting = (page: Page) =>
+    page.getByRole('checkbox', { name: 'Capture mouse for games' });
+
+  test('a captured mouse sends raw movement and every button, without positions', async ({
+    page,
+  }) => {
+    await fakePointerLock(page);
+    await startStream(page);
+    await captureSetting(page).check();
+    await expect(notice(page)).toHaveText('Click the stream to capture the mouse');
+    const surface = page.locator('.stream-surface');
+    await expect(surface).toHaveCSS('cursor', 'pointer');
+
+    // Neither the click that captures the mouse nor moves before it reach the host.
+    await surface.hover();
+    await page.mouse.down();
+    await expect(notice(page)).toContainText('Mouse captured');
+    await expect(surface).toHaveCSS('cursor', 'none');
+    await capturedMouse(page, 'pointermove', { buttons: 1 });
+    await page.mouse.up();
+    expect(await inputMessages(page, mouseTypes)).toEqual([]);
+    expect(await page.evaluate(() => (window as any).__pointerLockRequests)).toEqual([
+      { unadjustedMovement: true },
+    ]);
+
+    await capturedMouse(page, 'pointermove', { movementX: 7, movementY: -3 });
+    // Aim with the right button held, then fire with the left one.
+    await capturedMouse(page, 'pointerdown', { button: 2, buttons: 2 });
+    await capturedMouse(page, 'pointermove', { button: 0, buttons: 3, movementX: 2 });
+    await capturedMouse(page, 'pointermove', { button: 0, buttons: 2 });
+    await capturedMouse(page, 'pointerup', { button: 2, buttons: 0 });
+    await surface.dispatchEvent('wheel', { deltaY: 100, bubbles: true, cancelable: true });
+    const messages = await inputMessages(page, mouseTypes);
+    expect(messages).toMatchObject([
+      { type: 'mouse_move_relative', dx: 7, dy: -3 },
+      { type: 'mouse_down', button: 2 },
+      { type: 'mouse_move_relative', dx: 2, dy: 0 },
+      { type: 'mouse_down', button: 0 },
+      { type: 'mouse_up', button: 0 },
+      { type: 'mouse_up', button: 2 },
+      { type: 'wheel', dy: 1 },
+    ]);
+    for (const message of messages) expect(message).not.toHaveProperty('x');
+    // A lost release would leave the button held down on the host.
+    expect(await inputMessages(page, mouseTypes, true)).toHaveLength(4);
+  });
+
+  test('releasing the mouse releases its buttons and asks for another click', async ({ page }) => {
+    await fakePointerLock(page);
+    await startStream(page);
+    await captureSetting(page).check();
+    await page.locator('.stream-surface').click();
+    await capturedMouse(page, 'pointerdown', { button: 0, buttons: 1 });
+    await page.evaluate(() => document.exitPointerLock());
+    await expect(notice(page)).toHaveText('Click the stream to capture the mouse');
+    expect((await inputMessages(page, mouseTypes)).map((message) => message.type)).toEqual([
+      'mouse_down',
+      'mouse_up',
+    ]);
+
+    // The setting is remembered, and turning it off brings the normal cursor back.
+    await page.reload();
+    await expect(captureSetting(page)).toBeChecked();
+    await captureSetting(page).uncheck();
+    await page.getByRole('button', { name: 'Start browser stream', exact: true }).click();
+    await expect(page.locator('.stream-stage__input-status')).toHaveAttribute('data-ready', 'true');
+    await page.locator('.stream-surface').click();
+    expect((await inputMessages(page, ['mouse_down'])).at(-1)).toHaveProperty('x');
+    await expect(notice(page)).toHaveText('');
+  });
+
+  test('a refused capture explains what to do and forwards no clicks', async ({ page }) => {
+    await fakePointerLock(page, true);
+    await startStream(page);
+    await captureSetting(page).check();
+    await page.locator('.stream-surface').click();
+    await expect(notice(page)).toContainText('did not capture the mouse');
+    expect(await inputMessages(page, mouseTypes)).toEqual([]);
+  });
+
+  test('the shortcut captures and releases without reaching the host', async ({ page }) => {
+    await fakePointerLock(page);
+    await startStream(page);
+    await page.locator('.stream-surface').focus();
+    const locked = () => page.evaluate(() => document.pointerLockElement?.id ?? '');
+    await page.keyboard.press('Control+Alt+Shift+Z');
+    await expect.poll(locked).toBe('browser-stream-surface');
+    await page.keyboard.press('Control+Alt+Shift+Z');
+    await expect.poll(locked).toBe('');
+    const keys = await inputMessages(page, ['key_down', 'key_up']);
+    expect(keys.filter((message) => message.code === 'KeyZ')).toEqual([]);
+
+    // The stream ending also gives the mouse back.
+    await page.keyboard.press('Control+Alt+Shift+Z');
+    await expect.poll(locked).toBe('browser-stream-surface');
+    await page.evaluate(() => (window as any).__browserStreamInputChannel.close());
+    await expect.poll(locked).toBe('');
+  });
+
+  test('Esc reaches the host in fullscreen only while the mouse is captured', async ({ page }) => {
+    await fakePointerLock(page);
+    await startStream(page, { rejectFullscreen: true });
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    const surface = page.locator('.stream-surface--pseudo-fullscreen');
+    await expect(surface).toBeFocused();
+    const escapes = async () =>
+      (await inputMessages(page, ['key_down', 'key_up']))
+        .filter((message) => message.code === 'Escape')
+        .map((message) => message.type);
+    await page.keyboard.press('Escape');
+    expect(await escapes()).toEqual([]);
+
+    await page.getByRole('checkbox', { name: 'Capture mouse', exact: true }).check();
+    await surface.click({ position: { x: 200, y: 200 } });
+    await expect(notice(page)).toContainText('Mouse captured');
+    // Nothing covers the picture during a game.
+    await expect(page.getByRole('button', { name: 'Exit fullscreen' })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    expect(await escapes()).toEqual(['key_down', 'key_up']);
+
+    // Holding it still leaves fullscreen, and that gives the mouse back.
+    await page.keyboard.down('Escape');
+    await expect(surface).toHaveCount(0, { timeout: 5_000 });
+    await expect.poll(() => page.evaluate(() => document.pointerLockElement)).toBeNull();
+    await page.keyboard.up('Escape');
+    expect(await escapes()).toEqual(['key_down', 'key_up', 'key_down', 'key_up']);
+  });
+});
+
+test('v2 mouse forwards overlapping buttons and keeps browser actions away', async ({ page }) => {
+  await startStream(page);
+  const surface = page.locator('.stream-surface');
+  await surface.scrollIntoViewIfNeeded();
+  const bounds = (await surface.locator('video').boundingBox())!;
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.down({ button: 'left' });
+  await page.mouse.up({ button: 'left' });
+  await page.mouse.up({ button: 'right' });
+  expect(await inputMessages(page, ['mouse_down', 'mouse_up'])).toMatchObject([
+    { type: 'mouse_down', button: 2, x: 0.5, y: 0.5 },
+    { type: 'mouse_down', button: 0, x: 0.5, y: 0.5 },
+    { type: 'mouse_up', button: 0, x: 0.5, y: 0.5 },
+    { type: 'mouse_up', button: 2, x: 0.5, y: 0.5 },
+  ]);
+  // Clicks with a position must stay in order with the moves around them.
+  expect(await inputMessages(page, ['mouse_down', 'mouse_up'], true)).toEqual([]);
+
+  const prevented = await surface.evaluate((element) =>
+    [
+      new MouseEvent('contextmenu', { bubbles: true, button: 2, cancelable: true }),
+      new MouseEvent('mousedown', { bubbles: true, button: 3, cancelable: true }),
+      new MouseEvent('mouseup', { bubbles: true, button: 4, cancelable: true }),
+      new MouseEvent('mousedown', { bubbles: true, button: 0, cancelable: true }),
+    ].map((event) => !element.dispatchEvent(event)),
+  );
+  expect(prevented).toEqual([true, true, true, false]);
+});
+
+test.describe('v2 paste', () => {
+  const paste = (page: Page) => page.getByRole('button', { name: 'Paste text' });
+  const notice = (page: Page) => page.locator('.stream-surface__notice');
+
+  async function copyOnThisDevice(page: Page, text: string) {
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.evaluate((text) => navigator.clipboard.writeText(text), text);
+  }
+
+  test('types the clipboard on the host from the button and the shortcut', async ({ page }) => {
+    await startStream(page);
+    await copyOnThisDevice(page, 'Grüße 😀\nsecond line');
+    await paste(page).click();
+    await expect
+      .poll(() => inputMessages(page, ['text'], true))
+      .toEqual([{ type: 'text', text: 'Grüße 😀\nsecond line' }]);
+    await expect(page.locator('.stream-surface')).toBeFocused();
+
+    await page.keyboard.down('Control');
+    await page.keyboard.down('Alt');
+    await page.keyboard.down('Shift');
+    await page.keyboard.press('V');
+    await expect.poll(() => inputMessages(page, ['text'])).toHaveLength(2);
+    await page.keyboard.up('Shift');
+    await page.keyboard.up('Alt');
+    await page.keyboard.up('Control');
+    // Held modifiers are released before the text, in order on the same channel.
+    const sent = await inputMessages(page, ['key_down', 'key_up', 'text'], true);
+    const beforeText = sent.slice(1, sent.map((message) => message.type).lastIndexOf('text'));
+    expect(beforeText.map((message) => `${message.type} ${message.code}`)).toEqual([
+      'key_down ControlLeft',
+      'key_down AltLeft',
+      'key_down ShiftLeft',
+      'key_up ControlLeft',
+      'key_up AltLeft',
+      'key_up ShiftLeft',
+    ]);
+  });
+
+  test('says why nothing was pasted', async ({ page }) => {
+    await startStream(page);
+    await page.context().clearPermissions();
+    await page.evaluate(() => {
+      navigator.clipboard.readText = () => Promise.reject(new DOMException('', 'NotAllowedError'));
+    });
+    await paste(page).click();
+    await expect(notice(page)).toContainText('did not allow access to the clipboard');
+    await page.evaluate(() => {
+      navigator.clipboard.readText = () => Promise.resolve('');
+    });
+    await paste(page).click();
+    await expect(notice(page)).toContainText('no text to paste');
+    await page.evaluate(() => {
+      navigator.clipboard.readText = () => Promise.resolve('x'.repeat(10_001));
+    });
+    await paste(page).click();
+    await expect(notice(page)).toContainText('at most 10,000 characters');
+    expect(await inputMessages(page, ['text'])).toEqual([]);
+  });
+});
+
+test.describe('v2 on-screen keyboard', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  const field = (page: Page) => page.getByRole('textbox', { name: 'Type on the host' });
+  const extraKeys = (page: Page) => page.getByRole('group', { name: 'Extra keys' });
+  const typed = async (page: Page) =>
+    (await inputMessages(page, ['key_down', 'key_up', 'text'], true)).map((message) =>
+      message.type === 'text'
+        ? message.text
+        : `${message.type === 'key_down' ? '+' : '-'}${message.code}`,
+    );
+
+  test('types text, corrections, and extra keys on the host', async ({ page }) => {
+    await startStream(page);
+    await page.getByRole('button', { name: 'Keyboard' }).tap();
+    await expect(field(page)).toBeFocused();
+    await expect(extraKeys(page)).toBeVisible();
+
+    await page.keyboard.insertText('teh');
+    // What autocorrect does: replace the word that was just typed.
+    await field(page).evaluate((element: HTMLTextAreaElement) => {
+      element.setRangeText('the ', element.value.length - 3, element.value.length, 'end');
+      element.dispatchEvent(new InputEvent('input', { inputType: 'insertReplacementText' }));
+    });
+    expect(await typed(page)).toEqual(['teh', '+Backspace', '-Backspace', '+Backspace', 'he ']);
+    await expect.poll(async () => (await typed(page)).at(-1)).toBe('-Backspace');
+
+    // Backspace and Enter work with nothing typed, however often they are pressed.
+    const before = (await typed(page)).length;
+    for (let press = 0; press < 45; press += 1) await page.keyboard.press('Backspace');
+    await expect.poll(async () => (await typed(page)).length - before).toBe(90);
+    await page.keyboard.press('Enter');
+    expect((await typed(page)).at(-1)).toBe('\n');
+
+    const count = (await typed(page)).length;
+    await extraKeys(page).getByRole('button', { name: 'Esc', exact: true }).tap();
+    await expect(field(page)).toBeFocused();
+    await expect.poll(async () => (await typed(page)).slice(count)).toEqual(['+Escape', '-Escape']);
+  });
+
+  test('follows words that a phone keyboard composes and corrects', async ({ page }) => {
+    await startStream(page);
+    await page.getByRole('button', { name: 'Keyboard' }).tap();
+    const phone = await page.context().newCDPSession(page);
+    const compose = (text: string) =>
+      phone.send('Input.imeSetComposition', {
+        selectionEnd: text.length,
+        selectionStart: text.length,
+        text,
+      });
+    const commit = (text: string) => phone.send('Input.insertText', { text });
+    for (const word of ['h', 'he', 'hel', 'helo']) await compose(word);
+    expect(await typed(page)).toEqual(['h', 'e', 'l', 'o']);
+    // The keyboard corrects the word when the space bar ends it.
+    await commit('hello');
+    await commit(' ');
+    await expect
+      .poll(() => typed(page))
+      .toEqual(['h', 'e', 'l', 'o', '+Backspace', 'lo', ' ', '-Backspace']);
+
+    // An armed modifier turns the first composed letter into a shortcut, and
+    // the letter must not be typed again when the next word begins.
+    const count = (await typed(page)).length;
+    await extraKeys(page).getByRole('button', { name: 'Ctrl', exact: true }).tap();
+    await compose('a');
+    await expect.poll(async () => (await typed(page)).slice(count)).toEqual(['+KeyA', '-KeyA']);
+    await compose('b');
+    await commit('b');
+    expect((await typed(page)).slice(count + 2)).toEqual(['b']);
+  });
+
+  test('sticky modifiers apply to the next key only', async ({ page }) => {
+    await startStream(page);
+    await page.getByRole('button', { name: 'Keyboard' }).tap();
+    const ctrl = extraKeys(page).getByRole('button', { name: 'Ctrl', exact: true });
+    await ctrl.tap();
+    await expect(ctrl).toHaveAttribute('aria-pressed', 'true');
+    await page.keyboard.insertText('c');
+    await expect(ctrl).toHaveAttribute('aria-pressed', 'false');
+    await page.keyboard.insertText('c');
+    await extraKeys(page).getByRole('button', { name: 'Shift', exact: true }).tap();
+    await extraKeys(page).getByRole('button', { name: 'Left arrow' }).tap();
+    await expect.poll(() => typed(page)).toContain('-ArrowLeft');
+    expect(await inputMessages(page, ['key_down', 'text'])).toMatchObject([
+      { type: 'key_down', code: 'KeyC', modifiers: { alt: false, ctrl: true, shift: false } },
+      { type: 'text', text: 'c' },
+      { type: 'key_down', code: 'ArrowLeft', modifiers: { ctrl: false, shift: true } },
+    ]);
+  });
+
+  test('stays open while tapping the stream and closes when dismissed', async ({ page }) => {
+    await startStream(page);
+    await page.getByRole('button', { name: 'Keyboard' }).tap();
+    const video = page.locator('.stream-surface video');
+    const bounds = (await video.boundingBox())!;
+    await page.touchscreen.tap(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    expect(await inputMessages(page, ['mouse_down', 'mouse_up'])).toHaveLength(2);
+    await expect(field(page)).toBeFocused();
+    await extraKeys(page).getByRole('button', { name: 'Hide keyboard' }).tap();
+    await expect(extraKeys(page)).toBeHidden();
+    await expect(field(page)).not.toBeFocused();
+
+    await page.getByRole('button', { name: 'Keyboard' }).tap();
+    await expect(extraKeys(page)).toBeVisible();
+    // The phone's own Done key only takes the focus away.
+    await field(page).blur();
+    await expect(extraKeys(page)).toBeHidden();
+    await page.getByRole('button', { name: 'Keyboard' }).tap();
+    await page.getByRole('checkbox', { name: 'Forward browser input' }).uncheck();
+    await expect(extraKeys(page)).toBeHidden();
+  });
+
+  test('keeps the video and the keys above the keyboard in fullscreen', async ({ page }) => {
+    await page.addInitScript(() => {
+      const viewport = Object.assign(new EventTarget(), {
+        height: 844,
+        offsetLeft: 0,
+        offsetTop: 0,
+        scale: 1,
+        width: 390,
+      });
+      Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
+    });
+    await startStream(page, { rejectFullscreen: true });
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).tap();
+    const surface = page.locator('.stream-surface--pseudo-fullscreen');
+    await surface.getByRole('button', { name: 'Keyboard' }).tap();
+    await expect(extraKeys(page)).toBeVisible();
+    // The field stays at the top, so that browsers have no reason to pan the page.
+    expect((await field(page).boundingBox())!.y).toBe(0);
+    await page.evaluate(() => {
+      const viewport = window.visualViewport as unknown as { height: number } & EventTarget;
+      viewport.height = 500;
+      viewport.dispatchEvent(new Event('resize'));
+    });
+    await expect
+      .poll(async () => {
+        const keys = (await extraKeys(page).boundingBox())!;
+        return Math.round(keys.y + keys.height);
+      })
+      .toBe(500);
+    const keys = (await extraKeys(page).boundingBox())!;
+    const video = (await page.locator('.stream-surface video').boundingBox())!;
+    expect(Math.round(video.y + video.height)).toBeLessThanOrEqual(Math.round(keys.y));
+    expect(video.height).toBeGreaterThan(300);
+  });
 });

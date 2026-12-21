@@ -686,10 +686,15 @@ If the peer/audio source isn’t created yet, frames are buffered briefly in `se
 
 #### 5.9.1 Client -> server input
 
-The browser captures mouse/keyboard/gamepad state and sends input over the "input" data channel.
+The browser captures mouse/keyboard/gamepad state and sends input over two data channels:
+
+- `input` never retransmits, so a lost packet cannot delay newer input. It carries pointer positions and movement, gamepad state, and clicks that have a position.
+- `input-reliable` retransmits. The v2 UI uses it for keys, text, and the buttons of a captured mouse, because a lost release would leave them held down on the host. It is optional: without it, everything goes over `input`.
 
 - `mouse_move` is sent as a compact binary message (`type=1, seq_u16, x_u16, y_u16`) so the server can cheaply drop out-of-order moves on the unordered/unreliable channel.
 - Other message types are currently sent as JSON.
+- `mouse_move_relative` (`dx`, `dy`) comes from a mouse that the page has captured with the Pointer Lock API, as first-person games need. Its buttons and wheel are sent without a position.
+- `text` is typed or pasted text. The server splits it into the UTF-8 packets that Moonlight clients also send, turns line breaks into Enter presses, and refuses more than 64 KiB in one message.
 
 Example (mouse move coalesced to rAF) from `attachInputCapture()`:
 
@@ -704,13 +709,12 @@ view.setUint16(5, Math.round(y * 65535), true); // y_u16
 send(out);
 ```
 
-On the server, the data channel is accepted only if its label is `"input"`:
+On the server, a data channel is accepted only if it has one of these two labels. Closing `input` ends the session; closing `input-reliable` does not:
 
 ```cpp
 // src/webrtc_stream.cpp
-const char *label = lwrtc_data_channel_label(channel);
-if (!label || std::string_view{label} != "input") { lwrtc_data_channel_release(channel); return; }
-lwrtc_data_channel_register_observer(channel, nullptr, &on_data_channel_message, ctx);
+const bool reliable = std::string_view {label} == "input-reliable";
+if (!reliable && std::string_view {label} != "input") return;
 ```
 
 `on_data_channel_message()` accepts both binary and JSON messages, maps them into Moonlight input packets, then injects via `input::passthrough(...)`:
@@ -718,6 +722,7 @@ lwrtc_data_channel_register_observer(channel, nullptr, &on_data_channel_message,
 ```cpp
 // src/webrtc_stream.cpp
 if (type == "mouse_move") input::passthrough(input_ctx, make_abs_mouse_move_packet(x, y));
+if (type == "mouse_move_relative") input::passthrough(input_ctx, make_rel_mouse_move_packet(dx, dy));
 if (type == "key_down")   input::passthrough(input_ctx, make_keyboard_packet(vk, false, mods));
 if (type == "gamepad_state") input::passthrough(input_ctx, make_gamepad_state_packet(...));
 ```

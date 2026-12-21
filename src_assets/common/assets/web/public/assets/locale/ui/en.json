@@ -1161,7 +1161,11 @@
         "description": "Focus the stream for mouse, keyboard, and wheel input. Connected gamepads forward while input is enabled and this window is focused and visible.",
         "input": "Forward browser input",
         "input_help": "Click the stream, then use its mouse, keyboard, and wheel controls.",
+        "mouse_capture": "Capture mouse for games",
+        "mouse_capture_help": "Click the stream to lock the mouse to it and send its raw movement, as first-person games need. Press Esc to release it, or Ctrl+Alt+Shift+Z in fullscreen.",
+        "mouse_capture_unsupported": "This browser cannot capture the mouse.",
         "performance_overlay_help": "Show connection, decoder, and frame pacing details while streaming.",
+        "shortcuts": "Shortcuts while the stream has focus: Ctrl+Alt+Shift+Z captures or releases the mouse. Ctrl+Alt+Shift+V types the text on this device's clipboard.",
         "title": "Browser controls"
       },
       "desktop": "Desktop",
@@ -1192,6 +1196,41 @@
         "description": "To remove Safari's address bar before opening fullscreen, tap Safari's Share button, choose Add to Home Screen, keep Open as Web App enabled, then launch Vibepollo from its Home Screen icon. Safari may still briefly show its own fullscreen exit control.",
         "done": "Got it",
         "title": "Set up iPad fullscreen"
+      },
+      "keyboard": {
+        "extra_keys": "Extra keys",
+        "field": "Type on the host",
+        "hide": "Hide keyboard",
+        "keys": {
+          "alt": "Alt",
+          "ctrl": "Ctrl",
+          "delete": "Del",
+          "down": "Down arrow",
+          "end": "End",
+          "escape": "Esc",
+          "home": "Home",
+          "left": "Left arrow",
+          "page_down": "PgDn",
+          "page_up": "PgUp",
+          "right": "Right arrow",
+          "shift": "Shift",
+          "tab": "Tab",
+          "up": "Up arrow",
+          "windows": "Win"
+        },
+        "show": "Keyboard"
+      },
+      "mouse": {
+        "capture": "Capture mouse",
+        "capture_failed": "The browser did not capture the mouse. Wait a second, then click the stream again.",
+        "capture_hint": "Click the stream to capture the mouse",
+        "captured": "Mouse captured. Press Ctrl+Alt+Shift+Z to release it."
+      },
+      "paste": {
+        "action": "Paste text",
+        "blocked": "The browser did not allow access to the clipboard.",
+        "empty": "The clipboard has no text to paste.",
+        "too_long": "This text is too long to type on the host. Paste at most {max} characters at a time."
       },
       "picker": {
         "cover_alt": "Box art for {name}",

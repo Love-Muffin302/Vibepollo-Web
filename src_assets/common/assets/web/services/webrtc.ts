@@ -533,6 +533,26 @@ async function waitForAnswer(
   throw new Error('Timed out waiting for the WebRTC answer.');
 }
 
+/**
+ * Picks out input that must not get lost: a missing key or button release
+ * would leave it held down on the host. Mouse buttons with a position stay in
+ * order with the moves around them, so that a late move cannot drag the cursor
+ * away from a click.
+ */
+function needsReliableDelivery(message: Record<string, unknown>): boolean {
+  switch (message.type) {
+    case 'key_down':
+    case 'key_up':
+    case 'text':
+      return true;
+    case 'mouse_down':
+    case 'mouse_up':
+      return message.x === undefined;
+    default:
+      return false;
+  }
+}
+
 async function deleteSessionQuietly(sessionId: string): Promise<void> {
   if (!sessionId) return;
   try {
@@ -551,6 +571,7 @@ export class BrowserWebRtcSession {
   private localCandidates: RTCIceCandidateInit[] = [];
   private pendingRemoteCandidates: RTCIceCandidateInit[] = [];
   private receiverHintTimer: number | undefined;
+  private reliableDataChannel: RTCDataChannel | null = null;
   private remoteCandidateIndex = 0;
   private remoteCandidatePollTimer: number | undefined;
   private remoteStream: MediaStream | null = null;
@@ -567,8 +588,13 @@ export class BrowserWebRtcSession {
 
   sendInput(message: Record<string, unknown>): boolean {
     if (!this.dataChannel || this.dataChannel.readyState !== 'open') return false;
+    const reliable = this.reliableDataChannel;
+    const channel =
+      reliable?.readyState === 'open' && needsReliableDelivery(message)
+        ? reliable
+        : this.dataChannel;
     try {
-      this.dataChannel.send(JSON.stringify(message));
+      channel.send(JSON.stringify(message));
       return true;
     } catch {
       return false;
@@ -656,6 +682,10 @@ export class BrowserWebRtcSession {
           // Host feedback is optional; malformed input-channel messages are ignored.
         }
       };
+      this.reliableDataChannel = connection.createDataChannel('input-reliable', {
+        ordered: true,
+        priority: 'high',
+      } as RTCDataChannelInit & { priority: 'high' });
 
       connection.onconnectionstatechange = () => {
         if (this.isActiveGeneration(generation))
@@ -766,6 +796,12 @@ export class BrowserWebRtcSession {
       // Closing a completed channel is harmless.
     }
     this.dataChannel = null;
+    try {
+      this.reliableDataChannel?.close();
+    } catch {
+      // Closing a completed channel is harmless.
+    }
+    this.reliableDataChannel = null;
     try {
       this.peerConnection?.close();
     } catch {

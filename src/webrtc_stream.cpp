@@ -4139,8 +4139,8 @@ namespace webrtc_stream {
       const char *label = lwrtc_data_channel_label(channel);
       if (!label) return;
       // "input" never retransmits, so a lost packet cannot delay newer motion.
-      // Typed text uses "input-reliable" because a lost message would silently
-      // drop characters.
+      // Keys, text and captured mouse buttons use "input-reliable", because a
+      // lost message would drop characters or leave a key held down.
       const bool reliable = std::string_view {label} == "input-reliable";
       if (!reliable && std::string_view {label} != "input") return;
       std::shared_ptr<lwrtc_data_channel_t> previous;
