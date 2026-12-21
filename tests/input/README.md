@@ -52,6 +52,16 @@ Use both Moonlight and browser streaming, including two connected viewers:
    run before the capture joins finish. Verify healthy Alt+Tab, typing, mouse,
    controller and pen/touch use after reconnect.
 
+# Browser input messages
+
+`python3 tests/input/test_browser_input_messages.py` compiles the production
+decoder for browser input messages and passes every packet it creates through
+the production packet validator, so a message the host would later drop fails
+here. It covers relative mouse movement, buttons of a captured mouse, and typed
+or pasted text: chunk sizes, character boundaries, line breaks, control
+characters and oversized text. It needs the `third-party/moonlight-common-c`
+submodule and the `nlohmann/json` headers.
+
 # Steam Controller (2026) host regressions
 
 These harnesses slice the production Steam Controller code out of the host
