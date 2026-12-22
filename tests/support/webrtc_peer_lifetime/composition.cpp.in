@@ -76,7 +76,8 @@ void lwrtc_encoded_video_source_set_rate_callback(lwrtc_encoded_video_source_t *
 void lwrtc_peer_register_state_callback(lwrtc_peer_t *p,void(*)(void*,int),void*){access(p);}
 void lwrtc_peer_register_data_channel(lwrtc_peer_t *p,void(*)(void*,lwrtc_data_channel_t*),void*){access(p);}
 void lwrtc_peer_add_candidate(lwrtc_peer_t *p,const char*,int,const char*){if(candidate_hook)candidate_hook();access(p);++candidate_calls;}
-void lwrtc_peer_set_remote_description(lwrtc_peer_t *p,const char*,const char*,void(*ok)(void*),void(*err)(void*,const char*),void *user){if(remote_hook)remote_hook();access(p);++remote_calls;schedule({0,[=]{ok(user);},[=]{err(user,"remote failed");}});}
+std::string remote_sdp;
+void lwrtc_peer_set_remote_description(lwrtc_peer_t *p,const char *sdp,const char*,void(*ok)(void*),void(*err)(void*,const char*),void *user){if(remote_hook)remote_hook();access(p);remote_sdp=sdp;++remote_calls;schedule({0,[=]{ok(user);},[=]{err(user,"remote failed");}});}
 void lwrtc_peer_create_answer(lwrtc_peer_t *p,void(*ok)(void*,const char*,const char*),void(*err)(void*,const char*),lwrtc_constraints_t*,void *user){access(p);++answer_calls;schedule({1,[=]{ok(user,"answer","answer");},[=]{err(user,"answer failed");}});if(answer_return_hook)answer_return_hook();}
 void lwrtc_peer_set_local_description(lwrtc_peer_t *p,const char*,const char*,void(*ok)(void*),void(*err)(void*,const char*),void *user){access(p);++local_calls;schedule({2,[=]{ok(user);},[=]{err(user,"local failed");}});if(local_return_hook)local_return_hook();}
 void lwrtc_constraints_release(lwrtc_constraints_t *p){++constraints_releases;delete p;}
@@ -89,15 +90,17 @@ namespace remote_display_topology {struct Topology{bool shutdown_complete(){retu
 std::atomic_bool physical=false;
 std::atomic_int recovery_constraints=-1,recovery_closes=-1,recovery_releases=-1,recovery_factories=-1,recovery_sources=-1;
 namespace platf::virtual_display_cleanup {struct Result{bool virtual_displays_removed=true,physical_display_recovered=true;};Result terminate_all(const char*){recovery_constraints=constraints_releases.load();recovery_closes=peers.back()->closes;recovery_releases=peers.back()->releases;recovery_factories=factory_releases.load();recovery_sources=audio_source_releases.load();physical=true;return {};}}
+namespace webrtc_sdp {std::string with_video_bitrate(const std::string &offer,int kbps){return offer+" for "+std::to_string(kbps);}}
 namespace webrtc_stream {
 constexpr int kDefaultAudioChannels=2;
+struct VideoConfig {int bitrate=20000;};
 struct Av1FmtpParams{std::string profile,level_idx,tier;};
 @CONTEXTS@
 struct State {std::string id="s";std::optional<std::string> codec;std::optional<bool> hdr;std::optional<int> audio_channels;bool has_remote_offer=false,has_local_answer=false;int ice_candidates=0,audio_dropped=0,video_dropped=0;};
 struct RawAudioFrame {std::shared_ptr<std::vector<int16_t>> samples;int sample_rate=48000,channels=2;std::size_t frames=0;};
 struct Queue {std::size_t size()const{return 0;}bool empty()const{return true;}bool drop_oldest(){return false;}bool pop_latest(RawAudioFrame &){return false;}};
 struct Session {
- State state;int video_config=0;std::shared_ptr<lwrtc_factory_t> factory;
+ State state;VideoConfig video_config;std::shared_ptr<lwrtc_factory_t> factory;
  std::optional<Av1FmtpParams> av1_fmtp;std::optional<std::string> hevc_fmtp;
  lwrtc_peer_t *peer=nullptr;
 #if HAS_LIFETIME
@@ -193,6 +196,7 @@ int main(int argc,char **argv){std::cout.setf(std::ios::unitbuf);using namespace
   check(lifetime->input_channel.get()==motion && lifetime->reliable_input_channel.get()==replacement && channel_unregisters==1 && channel_releases==2,"a replacement text channel leaves the motion channel in place");
   lifetime.reset();close_session("s");check(channel_unregisters==3 && channel_closes==2 && channel_releases==4 && invalid_uses==0,"closing a session unregisters, closes and releases both channels");}
 #endif
+ reset();set_remote_offer("s","offer","offer");check(remote_sdp=="offer for 20000","the offer reaches the library with the bitrate of the session");finish();
  reset();set_remote_offer("s","offer","offer");auto *release_peer=peers.back().get();close_session("s");
  if(release_peer->releases!=0){finish();check(false,"callback count spans final retired wrapper/resource release");}
  else {Pause releasing;release_hook=[&]{releasing.stop();};auto callback_work=std::async(std::launch::async,[]{finish();});releasing.reached();auto release_terminal=std::async(std::launch::async,terminal);wait_closed();const bool release_waited=release_terminal.wait_for(15ms)==std::future_status::timeout;const bool no_physical=!physical;releasing.resume();callback_work.get();release_terminal.get();release_hook={};check(release_waited && no_physical && physical && release_peer->releases==1,"callback count spans final retired wrapper/resource release");}

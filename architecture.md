@@ -428,15 +428,14 @@ Notes:
 
 #### Offer creation
 
-The browser creates an offer, optionally “munges” it to include bitrate hints, then posts it:
+The browser creates an offer and posts it as it is (simplified):
 
 ```ts
-// src_assets/common/assets/web/utils/webrtc/client.ts
-const offer = await this.pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
-const mungedOffer = { type: offer.type, sdp: applyInitialBitrateHints(offer.sdp ?? '', bitrateKbps) };
-await this.pc.setLocalDescription(mungedOffer);
-const answer = await this.api.sendOffer(sessionId, { type: mungedOffer.type, sdp: mungedOffer.sdp ?? '' });
-await this.pc.setRemoteDescription(answer);
+// src_assets/common/assets/web/services/webrtc.ts
+const offer = await connection.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
+await connection.setLocalDescription(offer);
+const answer = await apiPost(`/api/webrtc/sessions/${sessionId}/offer`, { sdp: offer.sdp, type: offer.type });
+await connection.setRemoteDescription(answer);
 ```
 
 #### Server: accept offer, create peer, attach tracks, set remote description
@@ -454,7 +453,8 @@ webrtc_stream::set_remote_offer(session_id, sdp, type);
 2. Creates the WebRTC peer connection if needed (`create_peer_connection()`).
 3. Registers the data channel handler (`lwrtc_peer_register_data_channel`).
 4. Attaches media tracks (`attach_media_tracks(session)`).
-5. Calls `lwrtc_peer_set_remote_description(...)` with async callbacks.
+5. Names the session's bitrate as the video's limit in the offer (`webrtc_sdp::with_video_bitrate()`).
+6. Calls `lwrtc_peer_set_remote_description(...)` with async callbacks.
 
 Snippet (simplified to show control flow):
 
@@ -466,9 +466,12 @@ if (!it->second.peer) {
 lwrtc_peer_register_data_channel(it->second.peer, &on_data_channel, it->second.data_channel_context.get());
 attach_media_tracks(it->second);
 
-lwrtc_peer_set_remote_description(peer, sdp.c_str(), type.c_str(),
+const auto offer = webrtc_sdp::with_video_bitrate(sdp, video_bitrate_kbps);
+lwrtc_peer_set_remote_description(peer, offer.c_str(), type.c_str(),
   &on_set_remote_success, &on_set_remote_failure, new SessionPeerContext{session_id, peer});
 ```
+
+The limit is needed because browsers name none, and libwebrtc then stops at its own default: 2500 kbit/s from about 1080p on. Below the limit, libwebrtc measures how much the connection carries, and the shared encoder follows (`on_webrtc_encoder_rate_update()`).
 
 #### Answer generation (async)
 

@@ -71,6 +71,7 @@
 #include "utility.h"
 #include "uuid.h"
 #include "webrtc_capture_owner.h"
+#include "webrtc_sdp.h"
 #include "video.h"
 #include "video_colorspace.h"
 #include "webrtc_ice.h"
@@ -6444,6 +6445,7 @@ namespace webrtc_stream {
     Session staged;
     bool created_peer = false;
     int audio_channels = kDefaultAudioChannels;
+    int video_bitrate_kbps = 0;
     std::vector<Session::IceCandidate> queued_remote_candidates;
     RawAudioFrame latest_audio;
 #endif
@@ -6505,6 +6507,7 @@ namespace webrtc_stream {
       }
 
       audio_channels = it->second.state.audio_channels.value_or(kDefaultAudioChannels);
+      video_bitrate_kbps = it->second.video_config.bitrate;
       if (!it->second.peer) {
         staged.state = it->second.state;
         staged.video_config = it->second.video_config;
@@ -6604,9 +6607,10 @@ namespace webrtc_stream {
     for (const auto &candidate : queued_remote_candidates) {
       lwrtc_peer_add_candidate(lifetime->peer, candidate.mid.c_str(), candidate.mline_index, candidate.candidate.c_str());
     }
+    const auto offer = webrtc_sdp::with_video_bitrate(sdp, video_bitrate_kbps);
     auto *ctx = new SessionPeerContext {session_id, operation, lifetime, audio_channels};
     lwrtc_peer_set_remote_description(
-      lifetime->peer, sdp.c_str(), type.c_str(),
+      lifetime->peer, offer.c_str(), type.c_str(),
       &on_set_remote_success, &on_set_remote_failure, ctx
     );
     BOOST_LOG(debug) << "WebRTC: set_remote_offer exit id=" << session_id;

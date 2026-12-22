@@ -735,6 +735,7 @@ sunshine_register_component(NAME test_component_pyrowave_udp_probe TEST_SOURCE u
 sunshine_register_component(NAME test_component_webrtc_ice TEST_SOURCE unit/test_webrtc_ice.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/webrtc_ice.cpp"
     LINK_LIBRARIES Threads::Threads Boost::asio Boost::system nlohmann_json::nlohmann_json OpenSSL::Crypto ${SUNSHINE_TEST_SOCKET_LIBRARIES})
+sunshine_register_component(NAME test_component_webrtc_sdp TEST_SOURCE unit/test_webrtc_sdp.cpp)
 sunshine_register_component(NAME test_component_webrtc_udp_port TEST_SOURCE unit/test_webrtc_udp_port.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/webrtc_ice.cpp"
                     "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/webrtc_udp_port.cpp"
