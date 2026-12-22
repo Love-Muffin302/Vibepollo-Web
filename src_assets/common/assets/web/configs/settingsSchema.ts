@@ -11,6 +11,7 @@ export type SettingsFieldKind =
   | 'select'
   | 'duration'
   | 'text'
+  | 'password'
   | 'integration-path'
   | 'textarea'
   | 'mode-remapping'
@@ -41,6 +42,7 @@ export interface SettingsField {
   step?: number;
   placeholderKey?: string;
   monospace?: boolean;
+  required?: boolean;
   restartRequired?: boolean;
   stacked?: boolean;
   recommended?: boolean;
@@ -1032,9 +1034,28 @@ export const settingsCategories: SettingsCategory[] = [
             stacked: true,
           }),
           text('bind_address', { monospace: true, stacked: true }),
-          text('external_ip', { monospace: true, stacked: true }),
           number('ping_timeout', { min: 0, step: 1 }),
           number('control_peer_timeout', { min: 0, max: 86399999, step: 1 }),
+        ],
+      },
+      {
+        id: 'network_browser_stream',
+        // Only Windows hosts can stream to a browser.
+        platform: 'windows',
+        fields: [
+          text('webrtc_stun_servers', { monospace: true, stacked: true }),
+          text('webrtc_turn_servers', { monospace: true, stacked: true }),
+          text('webrtc_turn_username', {
+            required: true,
+            visibleWhen: { key: 'webrtc_turn_servers', notEquals: '' },
+          }),
+          {
+            key: 'webrtc_turn_password',
+            kind: 'password',
+            required: true,
+            visibleWhen: { key: 'webrtc_turn_servers', notEquals: '' },
+          },
+          text('external_ip', { monospace: true, stacked: true }),
         ],
       },
       {
@@ -1271,6 +1292,10 @@ export const settingsDefaults: Record<string, unknown> = {
   port: 47989,
   bind_address: '',
   external_ip: '',
+  webrtc_stun_servers: '',
+  webrtc_turn_servers: '',
+  webrtc_turn_username: '',
+  webrtc_turn_password: '',
   ping_timeout: 10000,
   control_peer_timeout: 0,
   lan_encryption_mode: 0,

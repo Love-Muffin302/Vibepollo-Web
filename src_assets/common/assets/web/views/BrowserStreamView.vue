@@ -205,6 +205,9 @@ const sessionActionPending = ref(false);
 const sessionStatus = ref<SessionStatus | null>(null);
 const startAfterTerminate = ref(false);
 const streamError = ref('');
+const hostUnreachable = computed(
+  () => streamError.value === t('ui.browser_stream.errors.unreachable'),
+);
 const streamKeyboard = ref<InstanceType<typeof StreamKeyboard> | null>(null);
 const streamNotice = ref('');
 const streamSurface = ref<HTMLElement | null>(null);
@@ -953,6 +956,7 @@ async function connect(resume: boolean): Promise<void> {
   playbackBlocked.value = false;
   isConnecting.value = true;
   connectionState.value = 'connecting';
+  let reachedHost = false;
   const config: StreamConfig = {
     appId: selectedAppId.value,
     audioChannels: 2,
@@ -975,9 +979,16 @@ async function connect(resume: boolean): Promise<void> {
     await browserSession.connect(config, {
       onConnectionState: (state) => {
         connectionState.value = state;
-        if (state === 'connected') stopSessionStatusPolling();
+        if (state === 'connected') {
+          reachedHost = true;
+          stopSessionStatusPolling();
+        }
         if (state === 'failed') {
-          streamError.value = t('ui.browser_stream.errors.connection_failed');
+          streamError.value = t(
+            reachedHost
+              ? 'ui.browser_stream.errors.connection_failed'
+              : 'ui.browser_stream.errors.unreachable',
+          );
         }
         if (state === 'failed' || state === 'disconnected' || state === 'closed') {
           cancelAutoFullscreen();
@@ -1980,6 +1991,14 @@ onBeforeUnmount(() => {
       announce="assertive"
     >
       {{ streamError }}
+      <template v-if="hostUnreachable" #actions>
+        <RouterLink
+          class="vs-button vs-button--secondary"
+          to="/settings?category=network#setting-webrtc_stun_servers"
+        >
+          {{ t('ui.browser_stream.network_settings') }}
+        </RouterLink>
+      </template>
     </InlineAlert>
 
     <InlineAlert

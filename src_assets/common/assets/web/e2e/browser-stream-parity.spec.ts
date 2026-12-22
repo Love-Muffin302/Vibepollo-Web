@@ -12,6 +12,7 @@ interface BrowserStreamFixtureOptions {
   includeApp?: boolean;
   rejectFullscreen?: boolean;
   runningSession?: boolean;
+  unreachableHost?: boolean;
 }
 
 async function installBrowserStreamFixtures(
@@ -53,7 +54,7 @@ async function installBrowserStreamFixtures(
     },
     { rejectFullscreen: options.rejectFullscreen === true },
   );
-  await page.addInitScript(() => {
+  await page.addInitScript((unreachableHost) => {
     const inputMessages: unknown[] = [];
     const reliableInputMessages: unknown[] = [];
     const hapticEffects: unknown[] = [];
@@ -124,6 +125,10 @@ async function installBrowserStreamFixtures(
       private readonly channels: FakeDataChannel[] = [];
       private statsCount = 0;
 
+      constructor() {
+        Object.assign(window, { __browserStreamPeer: this });
+      }
+
       addTransceiver(): { setCodecPreferences: () => void } {
         return { setCodecPreferences: () => undefined };
       }
@@ -150,7 +155,7 @@ async function installBrowserStreamFixtures(
 
       async setRemoteDescription(): Promise<void> {
         window.setTimeout(() => {
-          this.connectionState = 'connected';
+          this.connectionState = unreachableHost ? 'failed' : 'connected';
           this.onconnectionstatechange?.();
         }, 0);
       }
@@ -210,7 +215,7 @@ async function installBrowserStreamFixtures(
       RTCPeerConnection: FakePeerConnection,
       EventSource: FakeEventSource,
     });
-  });
+  }, options.unreachableHost === true);
 
   await localRoute(page, '**/api/**', async (route) => {
     const request = route.request();
@@ -713,6 +718,32 @@ test('browser stream requests fullscreen from the terminate confirmation gesture
     )
     .toBeGreaterThan(0);
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+});
+
+test('a browser without a path to the host is sent to the network settings', async ({ page }) => {
+  await installBrowserStreamFixtures(page, { includeApp: true, unreachableHost: true });
+  await page.goto('/v2/stream');
+  await page.getByRole('button', { name: 'Start browser stream' }).click();
+  const alert = page.getByRole('alert');
+  await expect(alert).toContainText('This browser found no path to the host.');
+  await alert.getByRole('link', { name: 'Open network settings' }).click();
+  await expect(page).toHaveURL(/\/v2\/settings\?category=network#setting-webrtc_stun_servers$/);
+});
+
+test('losing an established stream does not blame the network settings', async ({ page }) => {
+  await installBrowserStreamFixtures(page, { includeApp: true });
+  await page.goto('/v2/stream');
+  await page.getByRole('button', { name: 'Start browser stream' }).click();
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+  await page.evaluate(() => {
+    const peer = (window as unknown as { __browserStreamPeer: RTCPeerConnection })
+      .__browserStreamPeer;
+    Object.assign(peer, { connectionState: 'failed' });
+    peer.onconnectionstatechange?.(new Event('connectionstatechange'));
+  });
+  const alert = page.getByRole('alert');
+  await expect(alert).toContainText('The browser stream connection failed.');
+  await expect(alert.getByRole('link')).toHaveCount(0);
 });
 
 test('browser stream exits auto fullscreen when connection startup fails', async ({ page }) => {
