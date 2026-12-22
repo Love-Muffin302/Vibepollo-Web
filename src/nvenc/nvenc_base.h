@@ -203,9 +203,9 @@ namespace nvenc {
     } encoder_state;
 
     // Saved during create_encoder() so set_bitrate() can drive nvEncReconfigureEncoder().
-    // saved_init_params.encodeConfig points at current_enc_config.
+    // saved_init_params.encodeConfig points at saved_enc_config.
     NV_ENC_INITIALIZE_PARAMS saved_init_params {};
-    NV_ENC_CONFIG current_enc_config {};
+    NV_ENC_CONFIG saved_enc_config {};
 
     bool hdr_metadata_valid = false;
     SS_HDR_METADATA hdr_metadata {};
