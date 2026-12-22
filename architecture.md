@@ -453,7 +453,7 @@ webrtc_stream::set_remote_offer(session_id, sdp, type);
 2. Creates the WebRTC peer connection if needed (`create_peer_connection()`).
 3. Registers the data channel handler (`lwrtc_peer_register_data_channel`).
 4. Attaches media tracks (`attach_media_tracks(session)`).
-5. Names the session's bitrate as the video's limit in the offer (`webrtc_sdp::with_video_bitrate()`).
+5. Names the session's bitrate in the offer, as the video's limit and as the value to start with, there at most 5000 kbit/s (`webrtc_sdp::with_video_bitrate()`).
 6. Calls `lwrtc_peer_set_remote_description(...)` with async callbacks.
 
 Snippet (simplified to show control flow):
@@ -471,7 +471,7 @@ lwrtc_peer_set_remote_description(peer, offer.c_str(), type.c_str(),
   &on_set_remote_success, &on_set_remote_failure, new SessionPeerContext{session_id, peer});
 ```
 
-The limit is needed because browsers name none, and libwebrtc then stops at its own default: 2500 kbit/s from about 1080p on. Below the limit, libwebrtc measures how much the connection carries, and the shared encoder follows (`on_webrtc_encoder_rate_update()`).
+The limit is needed because browsers name none, and libwebrtc then stops at its own default: 2500 kbit/s from about 1080p on. Below the limit, libwebrtc measures how much the connection carries, and the shared encoder follows (`on_webrtc_encoder_rate_update()`). Without the start value, libwebrtc begins at 300 kbit/s and tests the connection with a few packets. The bursts of a mobile connection can spoil that test, and then the bitrate only rises by some 7 % a second.
 
 #### Answer generation (async)
 
