@@ -105,8 +105,7 @@ export const useSystemStore = defineStore('system', () => {
     return result;
   }
 
-  async function refreshHost(): Promise<void> {
-    if (loadingHost.value || needsLogin.value || needsSetup.value) return;
+  async function loadHost(): Promise<void> {
     loadingHost.value = true;
     try {
       const [metadataResult, sessionResult] = await Promise.allSettled([
@@ -124,6 +123,18 @@ export const useSystemStore = defineStore('system', () => {
     } finally {
       loadingHost.value = false;
     }
+  }
+
+  let hostRefresh: Promise<void> | null = null;
+
+  // A caller that arrives during a running refresh waits for that same refresh.
+  // Returning early would let it read metadata that has not arrived yet.
+  function refreshHost(): Promise<void> {
+    if (needsLogin.value || needsSetup.value) return Promise.resolve();
+    hostRefresh ??= loadHost().finally(() => {
+      hostRefresh = null;
+    });
+    return hostRefresh;
   }
 
   async function initialize(): Promise<void> {
