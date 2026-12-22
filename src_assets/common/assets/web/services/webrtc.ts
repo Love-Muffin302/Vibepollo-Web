@@ -562,6 +562,13 @@ async function deleteSessionQuietly(sessionId: string): Promise<void> {
   }
 }
 
+/**
+ * The host sends something on the event stream at least about every two seconds. Some web
+ * tunnels hold event streams back without reporting an error, so after this much silence
+ * the page asks for the host's addresses itself.
+ */
+const CANDIDATE_STREAM_SILENCE_MS = 3_000;
+
 export class BrowserWebRtcSession {
   private activeGeneration = 0;
   private dataChannel: RTCDataChannel | null = null;
@@ -1105,7 +1112,17 @@ export class BrowserWebRtcSession {
       const source = new EventSource(
         `/api/webrtc/sessions/${encodeURIComponent(this.sessionId)}/ice/stream?since=${this.remoteCandidateIndex}`,
       );
+      const pollInstead = () => {
+        window.clearTimeout(silenceTimer);
+        if (!this.isActiveGeneration(generation)) return;
+        source.close();
+        if (this.eventSource === source) this.eventSource = null;
+        this.scheduleRemoteCandidatePoll(generation);
+      };
+      const silenceTimer = window.setTimeout(pollInstead, CANDIDATE_STREAM_SILENCE_MS);
+      source.addEventListener('keepalive', () => window.clearTimeout(silenceTimer));
       source.addEventListener('candidate', (event) => {
+        window.clearTimeout(silenceTimer);
         if (!this.isActiveGeneration(generation)) return;
         try {
           const candidate = JSON.parse((event as MessageEvent<string>).data) as NonNullable<
@@ -1119,12 +1136,7 @@ export class BrowserWebRtcSession {
           // Ignore malformed server-sent events and retain the polling fallback.
         }
       });
-      source.onerror = () => {
-        if (!this.isActiveGeneration(generation)) return;
-        source.close();
-        if (this.eventSource === source) this.eventSource = null;
-        this.scheduleRemoteCandidatePoll(generation);
-      };
+      source.onerror = pollInstead;
       this.eventSource = source;
     } catch {
       this.scheduleRemoteCandidatePoll(generation);
@@ -1134,10 +1146,12 @@ export class BrowserWebRtcSession {
   private scheduleRemoteCandidatePoll(generation: number): void {
     if (!this.isActiveGeneration(generation) || this.remoteCandidatePollTimer || !this.sessionId)
       return;
+    // Once connected, a new address can only improve the path, so there is no hurry.
+    const delay = this.connected ? 2_000 : 250;
     this.remoteCandidatePollTimer = window.setTimeout(() => {
       this.remoteCandidatePollTimer = undefined;
       void this.pollRemoteCandidates(generation);
-    }, 250);
+    }, delay);
   }
 
   private async pollRemoteCandidates(generation: number): Promise<void> {

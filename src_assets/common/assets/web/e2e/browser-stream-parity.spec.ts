@@ -9,6 +9,8 @@ type SessionPayload = Record<string, unknown>;
 interface BrowserStreamFixtureOptions {
   delayTerminateMs?: number;
   failConnection?: boolean;
+  /** Nothing arrives on the event stream, and the browser needs an address of the host. */
+  heldBackEvents?: boolean;
   includeApp?: boolean;
   rejectFullscreen?: boolean;
   runningSession?: boolean;
@@ -54,7 +56,11 @@ async function installBrowserStreamFixtures(
     },
     { rejectFullscreen: options.rejectFullscreen === true },
   );
-  await page.addInitScript((unreachableHost) => {
+  const network = {
+    heldBackEvents: options.heldBackEvents === true,
+    unreachableHost: options.unreachableHost === true,
+  };
+  await page.addInitScript(({ heldBackEvents, unreachableHost }) => {
     const inputMessages: unknown[] = [];
     const reliableInputMessages: unknown[] = [];
     const hapticEffects: unknown[] = [];
@@ -122,6 +128,7 @@ async function installBrowserStreamFixtures(
       onconnectionstatechange: (() => void) | null = null;
       onicecandidate: ((event: { candidate: null }) => void) | null = null;
       ontrack: ((event: unknown) => void) | null = null;
+      remoteDescription: unknown = null;
       private readonly channels: FakeDataChannel[] = [];
       private statsCount = 0;
 
@@ -153,7 +160,12 @@ async function installBrowserStreamFixtures(
 
       async setLocalDescription(): Promise<void> {}
 
-      async setRemoteDescription(): Promise<void> {
+      async setRemoteDescription(description: unknown): Promise<void> {
+        this.remoteDescription = description;
+        if (!heldBackEvents) this.finishConnecting();
+      }
+
+      private finishConnecting(): void {
         window.setTimeout(() => {
           this.connectionState = unreachableHost ? 'failed' : 'connected';
           this.onconnectionstatechange?.();
@@ -164,7 +176,9 @@ async function installBrowserStreamFixtures(
         return [];
       }
 
-      async addIceCandidate(): Promise<void> {}
+      async addIceCandidate(): Promise<void> {
+        if (this.connectionState === 'new') this.finishConnecting();
+      }
 
       async getStats(): Promise<Map<string, Record<string, unknown>>> {
         this.statsCount += 1;
@@ -205,9 +219,12 @@ async function installBrowserStreamFixtures(
       }
     }
 
-    class FakeEventSource {
+    class FakeEventSource extends EventTarget {
       onerror: (() => void) | null = null;
-      addEventListener(): void {}
+      constructor() {
+        super();
+        Object.assign(window, { __browserStreamEvents: this });
+      }
       close(): void {}
     }
 
@@ -215,7 +232,7 @@ async function installBrowserStreamFixtures(
       RTCPeerConnection: FakePeerConnection,
       EventSource: FakeEventSource,
     });
-  }, options.unreachableHost === true);
+  }, network);
 
   await localRoute(page, '**/api/**', async (route) => {
     const request = route.request();
@@ -275,8 +292,11 @@ async function installBrowserStreamFixtures(
         type: 'answer',
         sdp: 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 H264/90000\r\n',
       };
-    } else if (path.endsWith('/ice')) {
-      body = { candidates: [], next_since: 0 };
+    } else if (path.endsWith('/ice') && request.method() === 'GET') {
+      const candidate = 'candidate:1 1 udp 1 192.0.2.1 47998 typ host';
+      body = options.heldBackEvents
+        ? { candidates: [{ candidate, sdpMid: '0', sdpMLineIndex: 0, index: 1 }], next_since: 1 }
+        : { candidates: [], next_since: 0 };
     } else if (path.startsWith('/api/webrtc/sessions/')) {
       body = { status: true };
     }
@@ -744,6 +764,39 @@ test('losing an established stream does not blame the network settings', async (
   const alert = page.getByRole('alert');
   await expect(alert).toContainText('The browser stream connection failed.');
   await expect(alert.getByRole('link')).toHaveCount(0);
+});
+
+test('a web tunnel that holds the event stream back does not stop the stream', async ({ page }) => {
+  await page.clock.install();
+  await installBrowserStreamFixtures(page, { heldBackEvents: true });
+  await page.goto('/v2/stream');
+  const poll = page.waitForRequest(/\/ice\?since=0$/);
+  await page.getByRole('button', { name: 'Start browser stream' }).click();
+  await page.waitForRequest(/\/offer$/);
+  await page.clock.fastForward(3_000);
+  await poll;
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+});
+
+test('the page leaves an event stream with signs of life alone', async ({ page }) => {
+  await page.clock.install();
+  await installBrowserStreamFixtures(page);
+  const polls: string[] = [];
+  page.on('request', (request) => {
+    if (request.url().includes('/ice?since=')) polls.push(request.url());
+  });
+  await page.goto('/v2/stream');
+  await page.getByRole('button', { name: 'Start browser stream' }).click();
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+  await page.evaluate(() => {
+    const events = (window as unknown as { __browserStreamEvents: EventTarget })
+      .__browserStreamEvents;
+    events.dispatchEvent(new Event('keepalive'));
+  });
+  await page.clock.fastForward(3_000);
+  await page.clock.fastForward(3_000);
+  await page.waitForTimeout(500);
+  expect(polls).toEqual([]);
 });
 
 test('browser stream exits auto fullscreen when connection startup fails', async ({ page }) => {
