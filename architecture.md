@@ -803,7 +803,7 @@ What to expect without a forwarded port, by how the routers choose the public po
 
 These results come from Linux routers in network namespaces with coturn, and with Chromium in place of the host. The host always sends UDP, so a network that blocks UDP can only be on the browser's side, with `?transport=tcp` on the TURN server.
 
-With `webrtc_udp_port` forwarded on the host's router, all of these cases should connect directly: the browser knows in advance where to send, and the host replies to wherever that came from. So far, this was tested with two Chromium connections on one PC, where the host never heard of the browser's own candidates, but not through these routers.
+With `webrtc_udp_port` forwarded on the host's router, all of these cases should connect directly: the browser knows in advance where to send, and the host replies to wherever that came from. This was tested with a phone on a mobile network and a host whose home router forwarded only this port, TCP for the page and UDP for the video. It was also tested with two Chromium connections on one PC, where the host never heard of the browser's own candidates. The combinations above weren't tested one by one.
 
 ### Codec selection and browser capability fallback
 
