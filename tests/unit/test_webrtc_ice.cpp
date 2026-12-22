@@ -370,6 +370,20 @@ TEST(WebRtcPublicCandidate, RepeatsALanCandidate) {
   );
 }
 
+TEST(WebRtcPublicCandidate, OffersTheFixedPortFirst) {
+  const auto lan = "candidate:842163049 1 udp 2122260223 192.168.1.5 53422 typ host generation 0 ufrag abcd network-id 1 network-cost 10";
+  EXPECT_EQ(
+    webrtc_ice::public_candidate(lan, "203.0.113.7", 47990),
+    "candidate:842163049f 1 udp 1702829823 203.0.113.7 47990 typ srflx raddr 192.168.1.5 rport 47990 generation 0 ufrag abcd network-id 1 network-cost 10"
+  );
+  // It also helps a host that is on the internet itself, but has a firewall.
+  EXPECT_EQ(
+    webrtc_ice::public_candidate("candidate:1 1 udp 2122260223 203.0.113.7 53422 typ host", "203.0.113.7", 47990),
+    "candidate:1f 1 udp 1702829823 203.0.113.7 47990 typ srflx raddr 203.0.113.7 rport 47990"
+  );
+  EXPECT_FALSE(webrtc_ice::public_candidate("candidate:1 1 udp 2122197247 2001:db8::5 53423 typ host", "203.0.113.7", 47990));
+}
+
 TEST(WebRtcPublicCandidate, SkipsCandidatesWithoutPublicCounterpart) {
   const std::vector<std::string> skipped {
     "",
@@ -392,4 +406,68 @@ TEST(WebRtcPublicCandidate, SkipsCandidatesWithoutPublicCounterpart) {
   EXPECT_FALSE(webrtc_ice::public_candidate(good, "example.com"));
   // Its own result has no public counterpart either.
   EXPECT_FALSE(webrtc_ice::public_candidate(*webrtc_ice::public_candidate(good, "203.0.113.7"), "203.0.113.7"));
+}
+
+TEST(WebRtcFixedPort, ReadsWhereLibwebrtcWaits) {
+  EXPECT_EQ(
+    webrtc_ice::lan_endpoint("candidate:842163049 1 udp 2122260223 192.168.1.5 53422 typ host generation 0"),
+    (udp::endpoint {boost::asio::ip::make_address("192.168.1.5"), 53422})
+  );
+  EXPECT_FALSE(webrtc_ice::lan_endpoint("candidate:1 1 udp 2122197247 2001:db8::5 53423 typ host"));
+  EXPECT_FALSE(webrtc_ice::lan_endpoint("candidate:1 1 udp 1686052607 203.0.113.9 53422 typ srflx raddr 192.168.1.5 rport 53422"));
+  EXPECT_FALSE(webrtc_ice::lan_endpoint(""));
+}
+
+TEST(WebRtcFixedPort, FindsTheAddressTowardsTheInternet) {
+  // This machine may have no network at all, but loopback is never the way out.
+  const auto address = webrtc_ice::internet_facing_address();
+  EXPECT_TRUE(address.is_v4());
+  EXPECT_FALSE(address.is_loopback());
+}
+
+TEST(WebRtcFixedPort, ReadsTheCredentialsOfAnAnswer) {
+  const auto credentials = webrtc_ice::credentials(
+    "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\na=group:BUNDLE 0 1\r\n"
+    "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=ice-ufrag:evtj\r\na=ice-pwd:VOkJxbRl1RmTxUk/WvJxBt\r\na=ice-options:trickle\r\n"
+    "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=ice-ufrag:evtj\r\na=ice-pwd:VOkJxbRl1RmTxUk/WvJxBt\r\n"
+  );
+  ASSERT_TRUE(credentials);
+  EXPECT_EQ(credentials->ufrag, "evtj");
+  EXPECT_EQ(credentials->password, "VOkJxbRl1RmTxUk/WvJxBt");
+
+  EXPECT_FALSE(webrtc_ice::credentials(""));
+  EXPECT_FALSE(webrtc_ice::credentials("v=0\r\na=ice-ufrag:evtj\r\n"));
+  EXPECT_FALSE(webrtc_ice::credentials("v=0\r\na=ice-ufrag:\r\na=ice-pwd:VOkJxbRl1RmTxUk/WvJxBt\r\n"));
+}
+
+TEST(WebRtcFixedPort, RecognisesABrowserByItsSignature) {
+  // The example from RFC 5769, section 2.1, with one attribute per line.
+  // clang-format off
+  const bytes_t request {
+    0x00, 0x01, 0x00, 0x58, 0x21, 0x12, 0xA4, 0x42, 0xB7, 0xE7, 0xA7, 0x01, 0xBC, 0x34, 0xD6, 0x86, 0xFA, 0x87, 0xDF, 0xAE,
+    0x80, 0x22, 0x00, 0x10, 0x53, 0x54, 0x55, 0x4E, 0x20, 0x74, 0x65, 0x73, 0x74, 0x20, 0x63, 0x6C, 0x69, 0x65, 0x6E, 0x74,
+    0x00, 0x24, 0x00, 0x04, 0x6E, 0x00, 0x01, 0xFF,
+    0x80, 0x29, 0x00, 0x08, 0x93, 0x2F, 0xF9, 0xB1, 0x51, 0x26, 0x3B, 0x36,
+    0x00, 0x06, 0x00, 0x09, 0x65, 0x76, 0x74, 0x6A, 0x3A, 0x68, 0x36, 0x76, 0x59, 0x20, 0x20, 0x20,
+    0x00, 0x08, 0x00, 0x14, 0x9A, 0xEA, 0xA7, 0x0C, 0xBF, 0xD8, 0xCB, 0x56, 0x78, 0x1E, 0xF2, 0xB5, 0xB2, 0xD3, 0xF2, 0x49, 0xC1, 0xB5, 0x71, 0xA2,
+    0x80, 0x28, 0x00, 0x04, 0xE5, 0x7A, 0x3B, 0xCF
+  };
+  // clang-format on
+  const webrtc_ice::credentials_t credentials {"evtj", "VOkJxbRl1RmTxUk/WvJxBt"};
+  EXPECT_TRUE(webrtc_ice::is_connection_check(request, credentials));
+
+  EXPECT_FALSE(webrtc_ice::is_connection_check(request, {"evtj", "VOkJxbRl1RmTxUk/WvJxBu"}));
+  EXPECT_FALSE(webrtc_ice::is_connection_check(request, {"evt", credentials.password}));
+  EXPECT_FALSE(webrtc_ice::is_connection_check(request, {"evtj:h6vY", credentials.password}));
+
+  // Every byte up to the end of the signature counts. Only a checksum follows it.
+  constexpr std::size_t checksum_size = 8;
+  for (std::size_t i = 0; i < request.size() - checksum_size; ++i) {
+    auto changed = request;
+    changed[i] ^= 1;
+    EXPECT_FALSE(webrtc_ice::is_connection_check(changed, credentials)) << i;
+  }
+  for (std::size_t size = 0; size < request.size(); ++size) {
+    EXPECT_FALSE(webrtc_ice::is_connection_check(std::span {request}.first(size), credentials)) << size;
+  }
 }

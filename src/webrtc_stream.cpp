@@ -60,6 +60,7 @@
 #include "httpcommon.h"
 #include "input.h"
 #include "logging.h"
+#include "network.h"
 #include "nvhttp.h"
 #include "host_stream_control.h"
 #include "process.h"
@@ -74,6 +75,7 @@
 #include "video_colorspace.h"
 #include "webrtc_ice.h"
 #include "webrtc_stream.h"
+#include "webrtc_udp_port.h"
 
 #ifdef _WIN32
   #include "remote_display_topology.h"
@@ -2107,6 +2109,8 @@ namespace webrtc_stream {
       std::size_t local_candidate_counter = 0;
       std::shared_future<std::string> public_ipv4;
       std::size_t public_candidates_checked = 0;  // how many of local_candidates were looked at
+      std::uint16_t udp_port = 0;  // still to be offered to the browser
+      std::shared_ptr<void> udp_port_access;  // lets the browser in there
 
       std::shared_ptr<platf::img_t> last_video_frame;
       std::optional<std::chrono::steady_clock::time_point> last_video_push;
@@ -5952,6 +5956,7 @@ namespace webrtc_stream {
     session.state.client_name = options.client_name;
     session.state.client_uuid = options.client_uuid;
     session.public_ipv4 = options.public_ipv4;
+    session.udp_port = options.udp_port;
     session.video_config = build_video_config(options);
     apply_rtsp_video_overrides(session.video_config, rtsp_config);
     apply_rtx_hdr_stream_policy(session.video_config);
@@ -6673,6 +6678,33 @@ namespace webrtc_stream {
   }
 
   namespace {
+    std::weak_ptr<webrtc_ice::udp_port_t> shared_udp_port;  // guarded by session_mutex
+
+    /// Open the port that all browser streams share, unless one of them already did.
+    std::shared_ptr<webrtc_ice::udp_port_t> open_udp_port(std::uint16_t number) {
+      auto port = shared_udp_port.lock();
+      if (port) {
+        return port;
+      }
+      try {
+        const auto address = boost::asio::ip::make_address_v4(net::get_bind_address(net::IPV4));
+        webrtc_ice::udp_port_t::hooks_t hooks;
+        hooks.on_start = [] {
+          platf::set_thread_name("webrtc::udp_port");
+          platf::adjust_thread_priority(platf::thread_priority_e::high);
+        };
+        hooks.on_browser = [number](const auto &browser) {
+          BOOST_LOG(info) << "WebRTC: a browser connects from " << browser.address().to_string() << ':' << browser.port() << " to UDP port " << number;
+        };
+        port = webrtc_ice::udp_port_t::open({address, number}, std::move(hooks));
+        shared_udp_port = port;
+        BOOST_LOG(info) << "WebRTC: browsers outside this network can connect to UDP port " << number;
+      } catch (const std::exception &error) {
+        BOOST_LOG(warning) << "WebRTC: couldn't open UDP port " << number << ", so browsers outside this network may not be able to connect: " << error.what();
+      }
+      return port;
+    }
+
     void append_local_candidate(Session &session, std::string mid, int mline_index, std::string candidate) {
       Session::LocalCandidate entry;
       entry.mid = std::move(mid);
@@ -6680,6 +6712,35 @@ namespace webrtc_stream {
       entry.candidate = std::move(candidate);
       entry.index = ++session.local_candidate_counter;
       session.local_candidates.emplace_back(std::move(entry));
+    }
+
+    /// Offer the fixed port as well, once the answer tells how to recognise the browser there.
+    void append_udp_port_candidate(Session &session) {
+      const auto credentials = session.udp_port ? webrtc_ice::credentials(session.local_answer_sdp) : std::nullopt;
+      if (!credentials) {
+        return;
+      }
+      // libwebrtc takes the packets in at any of its addresses, but the browser
+      // rates a path by the network that the address belongs to.
+      const auto own_address = webrtc_ice::internet_facing_address();
+      const Session::LocalCandidate *local = nullptr;
+      for (const auto &each : session.local_candidates) {
+        const auto endpoint = webrtc_ice::lan_endpoint(each.candidate);
+        if (endpoint && (!local || endpoint->address() == own_address)) {
+          local = &each;
+        }
+      }
+      if (!local) {
+        return;
+      }
+
+      const auto port = open_udp_port(session.udp_port);
+      session.udp_port = 0;  // One attempt is enough.
+      auto candidate = port ? webrtc_ice::public_candidate(local->candidate, session.public_ipv4.get(), port->number()) : std::nullopt;
+      if (candidate) {
+        session.udp_port_access = port->admit(*credentials, *webrtc_ice::lan_endpoint(local->candidate));
+        append_local_candidate(session, local->mid, local->mline_index, std::move(*candidate));
+      }
     }
 
     // libwebrtc only finds addresses on the LAN. Once the public address is
@@ -6700,6 +6761,7 @@ namespace webrtc_stream {
           append_local_candidate(session, local.mid, local.mline_index, std::move(*candidate));
         }
       }
+      append_udp_port_candidate(session);
     }
   }  // namespace
 

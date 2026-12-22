@@ -772,6 +772,7 @@ On a LAN or VPN, browser and host reach each other without help. Elsewhere, they
 | --- | --- |
 | `webrtc_stun_servers`, `webrtc_turn_servers`, `webrtc_turn_username`, `webrtc_turn_password` | The browser's `iceServers`, and finding the host's public address |
 | `external_ip` | The host's public address, if set |
+| `webrtc_udp_port` | The one port that a router has to forward, by default the web UI's own number |
 
 The environment variable `SUNSHINE_WEBRTC_ICE_SERVERS` replaces the server settings with a JSON list that is passed on as it is:
 
@@ -786,7 +787,13 @@ The environment variable `SUNSHINE_WEBRTC_ICE_SERVERS` replaces the server setti
 
 The C bridge to libwebrtc takes no ICE servers, so the host never learns its public address from the library or connects through a relay. Without that address, STUN and TURN on the browser's side achieve nothing: the browser has no address to send to, and a TURN server drops packets from an address the browser didn't announce. So the host asks for it with its own STUN request (`find_public_ipv4()`), and offers each LAN candidate again with the public address and the same port (`public_candidate()`). The request runs on a separate thread while capture starts, and the session goes on without an answer.
 
-What to expect, by how the routers choose the public port of a connection:
+libwebrtc opens a random port for every session, and the C bridge has no setting for that either, so a router would have to forward thousands of ports. Instead, `udp_port_t` (`src/webrtc_udp_port.cpp`) takes browsers in on one fixed UDP port and passes the packets on to libwebrtc's port. The host offers it in one more candidate, which the browser prefers to the random ports, but not to the LAN:
+
+- An address gets in with an ICE connection check that is signed with the password from the host's answer. The port drops everything else and never replies to it.
+- Each address of a browser gets its own socket towards libwebrtc, which tells its connections apart by where packets come from. Both sides see the other one at an address they were never told about, and handle it as a peer-reflexive candidate.
+- All sessions share the port. It opens with the first one and closes with the last.
+
+What to expect without a forwarded port, by how the routers choose the public port of a connection:
 
 | Host's router | Browser's router | STUN only | TURN |
 | --- | --- | --- | --- |
@@ -795,6 +802,8 @@ What to expect, by how the routers choose the public port of a connection:
 | New port for every connection | Any | No connection | Relayed |
 
 These results come from Linux routers in network namespaces with coturn, and with Chromium in place of the host. The host always sends UDP, so a network that blocks UDP can only be on the browser's side, with `?transport=tcp` on the TURN server.
+
+With `webrtc_udp_port` forwarded on the host's router, all of these cases should connect directly: the browser knows in advance where to send, and the host replies to wherever that came from. So far, this was tested with two Chromium connections on one PC, where the host never heard of the browser's own candidates, but not through these routers.
 
 ### Codec selection and browser capability fallback
 

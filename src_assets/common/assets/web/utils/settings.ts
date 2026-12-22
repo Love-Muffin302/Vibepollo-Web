@@ -1,5 +1,11 @@
 import type { SettingsField } from '../configs/settingsSchema.ts';
-import { isIpv4Address, isServerList, networkPortError, networkPortErrorKey } from './network.ts';
+import {
+  isIpv4Address,
+  isMoonlightUdpPort,
+  isServerList,
+  networkPortError,
+  networkPortErrorKey,
+} from './network.ts';
 
 export function acknowledgeSettings(
   original: Record<string, unknown>,
@@ -8,7 +14,11 @@ export function acknowledgeSettings(
   return { ...original, ...submitted };
 }
 
-export function settingError(field: SettingsField | undefined, value: unknown): string | undefined {
+export function settingError(
+  field: SettingsField | undefined,
+  value: unknown,
+  values: Record<string, unknown> = {},
+): string | undefined {
   if (!field) return;
   if (field.key === 'port') return networkPortErrorKey(networkPortError(value));
   if (value === '' || value == null) return;
@@ -16,9 +26,12 @@ export function settingError(field: SettingsField | undefined, value: unknown): 
     const number = Number(value);
     if (
       !Number.isFinite(number) ||
-      (['virtual_display_max_clients', 'guide_button_key', 'guide_button_controller'].includes(
-        field.key,
-      ) &&
+      ([
+        'virtual_display_max_clients',
+        'guide_button_key',
+        'guide_button_controller',
+        'webrtc_udp_port',
+      ].includes(field.key) &&
         !Number.isInteger(number)) ||
       (field.min != null && number < field.min) ||
       (field.max != null && number > field.max)
@@ -29,6 +42,8 @@ export function settingError(field: SettingsField | undefined, value: unknown): 
     return 'ui.settings.validation.resolution';
   if (field.key === 'external_ip' && !isIpv4Address(String(value)))
     return 'ui.settings.validation.ipv4';
+  if (field.key === 'webrtc_udp_port' && isMoonlightUdpPort(value, values.port))
+    return 'ui.settings.validation.moonlight_port';
   if (field.key === 'webrtc_stun_servers' && !isServerList(String(value), 'stun'))
     return 'ui.settings.validation.stun_servers';
   if (field.key === 'webrtc_turn_servers' && !isServerList(String(value), 'turn'))

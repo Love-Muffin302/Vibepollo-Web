@@ -331,6 +331,8 @@ namespace config {
     std::string turn_servers;
     std::string turn_username;
     std::string turn_password;
+
+    int udp_port = 0;  // 0 = the same number as the web UI's own port
   };
 
   struct input_t {

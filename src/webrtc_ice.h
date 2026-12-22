@@ -15,6 +15,7 @@
 #include <vector>
 
 // lib includes
+#include <boost/asio/ip/udp.hpp>
 #include <nlohmann/json.hpp>
 
 namespace webrtc_ice {
@@ -83,7 +84,40 @@ namespace webrtc_ice {
    *          connection, so the public address with the same port works there. A
    *          TURN server also needs it: it only relays packets that come from an
    *          address the browser was told about.
+   * @param fixed_port The port of a udp_port_t to offer in place of the candidate's own.
    * @return The candidate line, or nothing if this one has no public counterpart.
    */
-  std::optional<std::string> public_candidate(std::string_view candidate, std::string_view public_ipv4);
+  std::optional<std::string> public_candidate(std::string_view candidate, std::string_view public_ipv4, std::optional<std::uint16_t> fixed_port = std::nullopt);
+
+  /**
+   * @brief Read where libwebrtc waits for packets out of one of the host's candidates.
+   * @return Nothing if this candidate has no public counterpart.
+   */
+  std::optional<boost::asio::ip::udp::endpoint> lan_endpoint(std::string_view candidate);
+
+  /**
+   * @brief Find the address this host uses towards the internet, as it can have several.
+   * @return An unspecified address if there is no way to the internet.
+   */
+  boost::asio::ip::address internet_facing_address();
+
+  /**
+   * @brief How the host and a browser recognise each other (RFC 8445, section 5.3).
+   */
+  struct credentials_t {
+    std::string ufrag;  ///< The name of the stream
+    std::string password;
+  };
+
+  /**
+   * @brief Read the host's credentials out of its answer to a browser.
+   */
+  std::optional<credentials_t> credentials(std::string_view answer_sdp);
+
+  /**
+   * @brief Check whether a packet is a connection check for the stream with these credentials.
+   * @details A browser opens every connection with one. It is signed with the
+   *          password, so nobody else can make one.
+   */
+  bool is_connection_check(std::span<const std::uint8_t> packet, const credentials_t &credentials);
 }  // namespace webrtc_ice

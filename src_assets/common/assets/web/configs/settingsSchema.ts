@@ -4,7 +4,12 @@ import {
   extendedField,
   playnitePolicyFields,
 } from './extendedSettings.ts';
-import { NETWORK_PORT_MAX, NETWORK_PORT_MIN } from '../utils/network.ts';
+import {
+  NETWORK_LISTENER_MAX,
+  NETWORK_LISTENER_MIN,
+  NETWORK_PORT_MAX,
+  NETWORK_PORT_MIN,
+} from '../utils/network.ts';
 export type SettingsFieldKind =
   | 'boolean'
   | 'number'
@@ -1056,6 +1061,12 @@ export const settingsCategories: SettingsCategory[] = [
             visibleWhen: { key: 'webrtc_turn_servers', notEquals: '' },
           },
           text('external_ip', { monospace: true, stacked: true }),
+          number('webrtc_udp_port', {
+            min: NETWORK_LISTENER_MIN,
+            max: NETWORK_LISTENER_MAX,
+            step: 1,
+            placeholderKey: 'ui.settings.placeholders.web_ui_port',
+          }),
         ],
       },
       {
@@ -1296,6 +1307,7 @@ export const settingsDefaults: Record<string, unknown> = {
   webrtc_turn_servers: '',
   webrtc_turn_username: '',
   webrtc_turn_password: '',
+  webrtc_udp_port: '',
   ping_timeout: 10000,
   control_peer_timeout: 0,
   lan_encryption_mode: 0,

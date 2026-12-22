@@ -47,6 +47,8 @@ namespace webrtc_stream {
 
       // This host's address on the internet, see webrtc_ice::find_public_ipv4().
       std::shared_future<std::string> public_ipv4;
+      // The port to offer there, see webrtc_ice::udp_port_t. 0 = only random ones.
+      std::uint16_t udp_port = 0;
   };
 
   struct SessionState {

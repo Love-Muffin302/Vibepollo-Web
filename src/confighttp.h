@@ -6,6 +6,7 @@
 
 // standard includes
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -37,6 +38,8 @@ namespace confighttp {
   constexpr auto PORT_HTTPS = policy::https_port_offset;
   constexpr auto SESSION_EXPIRE_DURATION = 24h * 15;
   std::string get_web_ui_url(std::string_view path = {});
+  /// The UDP port for browser streams from outside the home network.
+  std::uint16_t webrtc_udp_port();
   void start();
 
   // Token scopes for API tokens used by clients.

@@ -2606,8 +2606,9 @@ These settings are host-wide and are not application runtime overrides.
             If it is empty, Vibepollo asks the servers in [webrtc_stun_servers](#webrtc_stun_servers) and
             [webrtc_turn_servers](#webrtc_turn_servers) for the address when a stream starts.
             <br><br>
-            On its own, this option is enough only if the internet can reach the host directly, as with a cloud PC
-            or a host in the router's DMZ. Moonlight clients do not use it.
+            On its own, this option is enough only if the router forwards [webrtc_udp_port](#webrtc_udp_port), or if
+            the internet can reach the host directly, as with a cloud PC or a host in the router's DMZ. Moonlight
+            clients do not use it.
         </td>
     </tr>
     <tr>
@@ -2632,7 +2633,8 @@ These settings are host-wide and are not application runtime overrides.
         <td colspan="2">
             Comma-separated list of STUN servers for streaming to a browser outside your network (Windows hosts
             only). A STUN server tells Vibepollo and the browser under which public address they can be reached,
-            so that they can connect directly. This works with most home routers. It is not needed on your own
+            so that they can connect directly. This works with most home routers. For stricter ones, as at many
+            workplaces, also forward [webrtc_udp_port](#webrtc_udp_port). A STUN server is not needed on your own
             network or over a VPN such as Tailscale or WireGuard.
             <br><br>
             The stream does not pass through these servers, but their operators see the public IP address of the
@@ -2664,8 +2666,9 @@ These settings are host-wide and are not application runtime overrides.
             Comma-separated list of TURN servers for streaming to a browser outside your network (Windows hosts
             only). A TURN server passes the whole stream on when there is no direct path, for example because the
             browser uses a mobile network or one of the routers uses a new port for every connection (symmetric
-            NAT). A direct path is still used where there is one. TURN servers also answer STUN requests, so
-            [webrtc_stun_servers](#webrtc_stun_servers) can stay empty.
+            NAT). A direct path is still used where there is one, and with
+            [webrtc_udp_port](#webrtc_udp_port) forwarded there is one for every network that allows UDP. TURN
+            servers also answer STUN requests, so [webrtc_stun_servers](#webrtc_stun_servers) can stay empty.
             <br><br>
             Add `?transport=tcp` to reach a server from networks that block UDP, and `turns:` in front for an
             encrypted connection. Only the browser uses the server this way. The host itself always sends UDP.
@@ -2732,6 +2735,43 @@ These settings are host-wide and are not application runtime overrides.
         <td>Example</td>
         <td colspan="2">@code{}
             webrtc_turn_password = a-password-used-only-here
+            @endcode</td>
+    </tr>
+</table>
+
+### webrtc_udp_port
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            The UDP port that browsers outside your network can stream through (Windows hosts only). To use it,
+            forward it on your router to the same number on the host. One port is enough for any number of streams,
+            and it is only open while a browser streams. Browsers that cannot use it still try random ports.
+            <br><br>
+            If this option is empty, the port has the same number as the web UI, which is [port](#port) + 1. The web
+            UI needs it for TCP and the streams need it for UDP, so one rule for both protocols on your router covers
+            everything a browser needs. If [upnp](#upnp) is enabled and
+            [origin_web_ui_allowed](#origin_web_ui_allowed) is `wan`, Vibepollo sets up this rule when it starts.
+            @note{The browser also needs the public address of your network, so set
+            [webrtc_stun_servers](#webrtc_stun_servers) or [external_ip](#external_ip), too.}
+            @attention{Do not choose a UDP port of Moonlight, which are [port](#port) + 9 to [port](#port) + 11.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            (empty)
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Range</td>
+        <td colspan="2">1024-65535</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            webrtc_udp_port = 47990
             @endcode</td>
     </tr>
 </table>

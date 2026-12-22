@@ -267,6 +267,25 @@ test('browser streaming servers fit a phone', async ({ page }) => {
   });
 });
 
+test('the port list shows where browser streams come in', async ({ page }) => {
+  const patches = await host(page, { port: 47989 }, 'windows');
+  await page.goto('/v2/settings?category=network');
+  const port = page.locator('#setting-webrtc_udp_port');
+  const save = page.getByRole('button', { name: 'Save changes', exact: true });
+
+  await expect(rowPorts(page)).toHaveCount(6);
+  await expect(rowPorts(page).last()).toHaveText('47990');
+  await port.fill('48000');
+  await save.click();
+  await expect(page.getByText('UDP port: Moonlight streams already use this')).toBeVisible();
+  expect(patches).toEqual([]);
+
+  await port.fill('48550');
+  await expect(rowPorts(page).last()).toHaveText('48550');
+  await save.click();
+  await expect.poll(() => patches).toEqual([{ webrtc_udp_port: 48550 }]);
+});
+
 test('hosts without browser streaming do not offer its servers', async ({ page }) => {
   await host(page, { port: 47989 }, 'linux');
   await page.goto('/v2/settings?category=network');

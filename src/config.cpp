@@ -2148,6 +2148,7 @@ namespace config {
     string_f(vars, "webrtc_turn_servers", webrtc.turn_servers);
     string_f(vars, "webrtc_turn_username", webrtc.turn_username);
     string_f(vars, "webrtc_turn_password", webrtc.turn_password);
+    int_between_f(vars, "webrtc_udp_port", webrtc.udp_port, {1024, 65535});
     list_prep_cmd_f(vars, "global_prep_cmd", config::sunshine.prep_cmds);
     list_prep_cmd_f(vars, "global_state_cmd", config::sunshine.state_cmds);
     list_server_cmd_f(vars, "server_cmd", config::sunshine.server_cmds);

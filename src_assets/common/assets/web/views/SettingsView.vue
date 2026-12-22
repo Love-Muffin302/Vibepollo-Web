@@ -891,7 +891,7 @@ function fieldDependencyLocked(field: SettingsField): boolean {
 async function save(): Promise<void> {
   if (!isDirty.value || saving.value || !saveAllowed.value) return;
   const invalid = dirtyKeys.value
-    .map((key) => ({ key, error: settingError(settingsFields.get(key), values[key]) }))
+    .map((key) => ({ key, error: settingError(settingsFields.get(key), values[key], values) }))
     .find((item) => item.error);
   if (invalid) {
     error.value = `${fieldLabel(settingsFields.get(invalid.key)!)}: ${t(invalid.error!)}`;
@@ -1353,6 +1353,11 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload));
                     :described-by="fieldDescriptionIds(field)"
                     :model-value="values[field.key]"
                     :origin-web-ui-allowed="values.origin_web_ui_allowed"
+                    :browser-stream-port="
+                      matchesPlatform({ platform: 'windows' }, hostPlatform)
+                        ? (values.webrtc_udp_port ?? '')
+                        : undefined
+                    "
                     :disabled="fieldIsInactive(field) || fieldDependencyLocked(field)"
                     @update:model-value="values[field.key] = $event"
                   />

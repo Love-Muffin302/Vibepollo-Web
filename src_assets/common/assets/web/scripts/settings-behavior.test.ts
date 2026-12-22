@@ -111,6 +111,29 @@ test('network base port bounds protect every derived listener', () => {
   assert.equal(networkPortError(65515), 'dependent-high');
 });
 
+test('browser streams share the number of the Web UI unless they get their own port', () => {
+  const browserStream = (setting: unknown) =>
+    networkPortRows(47989, setting).find((row) => row.note === 'browser-stream');
+  for (const setting of ['', null, 47990, '47990'])
+    assert.deepEqual(browserStream(setting), {
+      protocol: 'udp',
+      ports: '47990',
+      note: 'browser-stream',
+    });
+  assert.equal(browserStream(48550)?.ports, '48550');
+  // Hosts that can't stream to browsers have no such listener.
+  assert.equal(browserStream(undefined), undefined);
+
+  const field = settingsFields.get('webrtc_udp_port');
+  const values = { port: 47989 };
+  for (const value of ['', 1024, 47990, 47997, 48001, 65535])
+    assert.equal(settingError(field, value, values), undefined, String(value));
+  for (const value of [0, 1023, 65536, 47990.5, NaN])
+    assert.equal(settingError(field, value, values), 'ui.settings.validation.number');
+  for (const value of [47998, 47999, 48000])
+    assert.equal(settingError(field, value, values), 'ui.settings.validation.moonlight_port');
+});
+
 test('STUN and TURN servers are accepted the way the host reads them', () => {
   const stun = settingsFields.get('webrtc_stun_servers');
   const turn = settingsFields.get('webrtc_turn_servers');

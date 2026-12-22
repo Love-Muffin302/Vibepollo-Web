@@ -105,9 +105,13 @@ namespace upnp {
         {{gs_https, gs_https, "TCP"s}, "Sunshine - Client HTTPS"s},
       });
 
-      // Only map port for the Web Manager if it is configured to accept connection from WAN
+      // Only map ports for the Web Manager and its browser streams if it is configured to accept connection from WAN
       if (net::from_enum_string(config::nvhttp.origin_web_ui_allowed) > net::LAN) {
         mappings.emplace_back(mapping_t {{wm_http, wm_http, "TCP"s}, "Sunshine - Configuration API"s});
+#ifdef SUNSHINE_ENABLE_WEBRTC
+        const auto browser_stream = std::to_string(confighttp::webrtc_udp_port());
+        mappings.emplace_back(mapping_t {{browser_stream, browser_stream, "UDP"s}, "Sunshine - Browser stream"s});
+#endif
       }
 
       // Start the mapping thread

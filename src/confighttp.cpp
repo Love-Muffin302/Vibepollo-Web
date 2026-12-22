@@ -574,6 +574,11 @@ namespace confighttp {
     return url;
   }
 
+  std::uint16_t webrtc_udp_port() {
+    // With the web UI's own number, a router needs only one port open for all of it.
+    return config::webrtc.udp_port ? static_cast<std::uint16_t>(config::webrtc.udp_port) : net::map_port(PORT_HTTPS);
+  }
+
   // Forward declaration for error helper implemented later
   void bad_request(resp_https_t response, req_https_t request, const std::string &error_message);
   void getAppCover(resp_https_t response, req_https_t request);
@@ -4153,6 +4158,7 @@ namespace confighttp {
       const auto settings_lock = config::acquire_apply_read_gate();
       ice_settings = {config::webrtc.stun_servers, config::webrtc.turn_servers, config::webrtc.turn_username, config::webrtc.turn_password};
       external_ip = config::nvhttp.external_ip;
+      options.udp_port = webrtc_udp_port();
     }
     auto ice_servers = load_webrtc_ice_servers(ice_settings);
     // Runs while capture starts, so the answer is usually there before the browser needs it.

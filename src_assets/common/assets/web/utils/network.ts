@@ -17,7 +17,7 @@ export type NetworkPortError =
 export interface NetworkPortRow {
   protocol: 'tcp' | 'udp';
   ports: string;
-  note?: 'moonlight' | 'web-ui';
+  note?: 'moonlight' | 'web-ui' | 'browser-stream';
 }
 
 export function parseNetworkPort(value: unknown): number | null {
@@ -39,17 +39,30 @@ export function networkPortError(value: unknown): NetworkPortError | undefined {
   return undefined;
 }
 
-export function networkPortRows(value: unknown): NetworkPortRow[] {
+// browserStreamPort is the setting webrtc_udp_port, or undefined for a host that
+// can't stream to browsers.
+export function networkPortRows(value: unknown, browserStreamPort?: unknown): NetworkPortRow[] {
   if (networkPortError(value)) return [];
   const port = parseNetworkPort(value);
   if (port === null) return [];
-  return [
+  const rows: NetworkPortRow[] = [
     { protocol: 'tcp', ports: String(port - 5) },
     { protocol: 'tcp', ports: String(port), note: 'moonlight' },
     { protocol: 'tcp', ports: String(port + 1), note: 'web-ui' },
     { protocol: 'tcp', ports: String(port + 21) },
     { protocol: 'udp', ports: `${port + 9} - ${port + 11}` },
   ];
+  if (browserStreamPort !== undefined) {
+    // Empty means the number of the Web UI.
+    const ports = String(parseNetworkPort(browserStreamPort) ?? port + 1);
+    rows.push({ protocol: 'udp', ports, note: 'browser-stream' });
+  }
+  return rows;
+}
+
+export function isMoonlightUdpPort(value: unknown, basePort: unknown): boolean {
+  const offset = Number(value) - Number(basePort);
+  return offset >= 9 && offset <= 11;
 }
 
 export function isIpv4Address(value: string): boolean {

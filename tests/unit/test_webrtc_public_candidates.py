@@ -3,7 +3,8 @@
 
 The public address arrives while the browser already asks for candidates, so this
 checks the order, the numbering and that nothing is sent twice. Converting a
-single candidate is stubbed here; tests/unit/test_webrtc_ice.cpp covers that.
+single candidate and the fixed port are stubbed here; tests/unit/test_webrtc_ice.cpp
+and tests/unit/test_webrtc_udp_port.cpp cover those.
 """
 import pathlib
 import subprocess
@@ -35,10 +36,12 @@ program = r"""
 #include <future>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 int warnings = 0;
@@ -48,13 +51,44 @@ struct log_t {
 #define BOOST_LOG(level) (++warnings, log_t {})
 
 namespace webrtc_ice {
-  std::optional<std::string> public_candidate(std::string_view candidate, std::string_view address) {
+  std::optional<std::string> public_candidate(std::string_view candidate, std::string_view address, std::optional<int> port = std::nullopt) {
     if (!candidate.starts_with("lan ")) return std::nullopt;
-    return "public " + std::string {candidate.substr(4)} + " at " + std::string {address};
+    return "public " + std::string {candidate.substr(4)} + " at " + std::string {address} + (port ? ':' + std::to_string(*port) : "");
   }
+
+  struct endpoint_t {
+    std::string name;
+    std::string address() const { return name; }
+  };
+  std::optional<endpoint_t> lan_endpoint(std::string_view candidate) {
+    if (!candidate.starts_with("lan ")) return std::nullopt;
+    return endpoint_t {std::string {candidate.substr(4)}};
+  }
+  std::string internet_facing_address() { return "main"; }
+
+  std::optional<std::string> credentials(std::string_view answer) {
+    if (answer.empty()) return std::nullopt;
+    return "password of " + std::string {answer};
+  }
+}
+
+struct port_t {
+  std::map<std::string, std::string> admitted;
+  int number() const { return 47990; }
+  std::shared_ptr<void> admit(const std::string &credentials, const webrtc_ice::endpoint_t &libwebrtc) {
+    admitted[credentials] = libwebrtc.name;
+    return {this, [this, credentials](void *) { admitted.erase(credentials); }};
+  }
+};
+std::shared_ptr<port_t> udp_port;
+int attempts = 0;
+std::shared_ptr<port_t> open_udp_port(int number) {
+  attempts += number == 47990 ? 1 : 100;
+  return udp_port;
 }
 """ + candidate_info + r"""
 struct Session {
+  std::string local_answer_sdp;
 """ + session_fields + r"""
 };
 std::mutex session_mutex;
@@ -118,6 +152,44 @@ int main() {
   add_local_candidate("failed", "0", 0, "lan b");
   CHECK((lines(get_local_candidates("failed", 0)) == lines_t {"1 0/0 lan a", "2 0/0 lan b"}));
   CHECK(get_local_candidates("failed", 2).empty() && warnings == 1);
+
+  // The fixed port waits for the answer, which has the password, and for a LAN candidate.
+  std::promise<std::string> address;
+  address.set_value("203.0.113.7");
+  auto &fixed = sessions["fixed"];
+  fixed.public_ipv4 = address.get_future().share();
+  fixed.udp_port = 47990;
+  add_local_candidate("fixed", "0", 0, "lan vpn");
+  CHECK((lines(get_local_candidates("fixed", 0)) == lines_t {"1 0/0 lan vpn", "2 0/0 public vpn at 203.0.113.7"}));
+  fixed.local_answer_sdp = "fixed";
+  fixed.local_candidates.clear();
+  fixed.public_candidates_checked = 0;
+  add_local_candidate("fixed", "0", 0, "other b");
+  CHECK(get_local_candidates("fixed", 3).empty() && attempts == 0);
+  // It belongs to the network that leads to the internet, and is offered once.
+  udp_port = std::make_shared<port_t>();
+  add_local_candidate("fixed", "0", 0, "lan vpn");
+  add_local_candidate("fixed", "1", 1, "lan main");
+  CHECK((lines(get_local_candidates("fixed", 5)) == lines_t {
+    "6 0/0 public vpn at 203.0.113.7", "7 1/1 public main at 203.0.113.7", "8 1/1 public main at 203.0.113.7:47990"
+  }));
+  add_local_candidate("fixed", "0", 0, "lan late");
+  CHECK((lines(get_local_candidates("fixed", 8)) == lines_t {"9 0/0 lan late", "10 0/0 public late at 203.0.113.7"}));
+  CHECK((udp_port->admitted == std::map<std::string, std::string> {{"password of fixed", "main"}}));
+  CHECK(attempts == 1 && warnings == 1);
+  // The way in closes with the session.
+  sessions.erase("fixed");
+  CHECK(udp_port->admitted.empty());
+
+  // Something else uses the port: the random ones still work, and it isn't tried again and again.
+  udp_port.reset();
+  auto &taken = sessions["taken"];
+  taken.public_ipv4 = sessions["late"].public_ipv4;
+  taken.udp_port = 47990;
+  taken.local_answer_sdp = "taken";
+  add_local_candidate("taken", "0", 0, "lan main");
+  CHECK((lines(get_local_candidates("taken", 0)) == lines_t {"1 0/0 lan main", "2 0/0 public main at 203.0.113.7"}));
+  CHECK(get_local_candidates("taken", 2).empty() && attempts == 2);
 
   CHECK(!add_local_candidate("unknown", "0", 0, "lan a") && get_local_candidates("unknown", 0).empty());
   std::cout << "PASS: public candidates follow the lookup, keep their order and are sent once\n";

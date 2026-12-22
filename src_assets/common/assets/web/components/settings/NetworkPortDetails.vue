@@ -19,12 +19,14 @@ const props = withDefaults(
     labelId: string;
     describedBy?: string;
     originWebUiAllowed?: unknown;
+    browserStreamPort?: unknown;
     disabled?: boolean;
   }>(),
   {
     modelValue: () => '',
     describedBy: undefined,
     originWebUiAllowed: undefined,
+    browserStreamPort: undefined,
     disabled: false,
   },
 );
@@ -37,7 +39,9 @@ const { t } = useI18n();
 
 const portError = computed(() => networkPortError(props.modelValue));
 const portErrorKey = computed(() => networkPortErrorKey(portError.value));
-const portRows = computed<NetworkPortRow[]>(() => networkPortRows(props.modelValue));
+const portRows = computed<NetworkPortRow[]>(() =>
+  networkPortRows(props.modelValue, props.browserStreamPort),
+);
 const parsedPort = computed(() => parseNetworkPort(props.modelValue));
 const validPort = computed(() => portRows.value.length > 0);
 const customMoonlightPort = computed(
@@ -67,6 +71,7 @@ function rowNote(row: NetworkPortRow): string {
     return customMoonlightPort.value ? t('config.port_http_port_note') : '';
   }
   if (row.note === 'web-ui') return t('config.port_web_ui');
+  if (row.note === 'browser-stream') return t('ui.settings.groups.network_browser_stream.title');
   return '';
 }
 

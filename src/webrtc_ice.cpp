@@ -17,6 +17,9 @@
 
 // lib includes
 #include <boost/asio.hpp>
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
 
 namespace asio = boost::asio;
 using asio::ip::udp;
@@ -164,7 +167,36 @@ namespace webrtc_ice {
       return value;
     }
 
+    constexpr std::size_t stun_header_size = 20;
     constexpr std::array<std::uint8_t, 4> stun_magic_cookie {0x21, 0x12, 0xA4, 0x42};
+
+    struct stun_attribute_t {
+      std::uint32_t type;
+      std::span<const std::uint8_t> value;
+    };
+
+    /// Take a STUN message of one type apart. Returns nothing for any other packet.
+    std::optional<std::vector<stun_attribute_t>> stun_attributes(std::span<const std::uint8_t> packet, std::uint32_t message_type) {
+      const bool complete = packet.size() >= stun_header_size && read_big_endian(packet.subspan(2, 2)) == packet.size() - stun_header_size;
+      if (!complete || read_big_endian(packet.first(2)) != message_type || !std::ranges::equal(packet.subspan(4, 4), stun_magic_cookie)) {
+        return std::nullopt;
+      }
+
+      std::vector<stun_attribute_t> attributes;
+      auto rest = packet.subspan(stun_header_size);
+      while (rest.size() >= 4) {
+        const auto type = read_big_endian(rest.first(2));
+        const std::size_t size = read_big_endian(rest.subspan(2, 2));
+        rest = rest.subspan(4);
+        if (size > rest.size()) {
+          return std::nullopt;
+        }
+        attributes.push_back({type, rest.first(size)});
+        // Attributes are padded to four bytes.
+        rest = rest.subspan(std::min((size + 3) & ~std::size_t {3}, rest.size()));
+      }
+      return attributes;
+    }
 
     transaction_id_t random_transaction_id() {
       std::random_device random;
@@ -234,6 +266,28 @@ namespace webrtc_ice {
       std::promise<std::string> promise;
       promise.set_value(std::move(address));
       return promise.get_future().share();
+    }
+
+    struct lan_candidate_t {
+      std::vector<std::string_view> fields;
+      std::uint32_t priority;
+      udp::endpoint endpoint;
+    };
+
+    /// Read a candidate that another network may reach under the public address.
+    std::optional<lan_candidate_t> parse_lan_candidate(std::string_view candidate) {
+      // candidate:<foundation> <component> udp <priority> <address> <port> typ host [<name> <value>]...
+      auto fields = split(candidate, " ");
+      if (fields.size() < 8 || lowercase(fields[2]) != "udp" || fields[6] != "typ" || fields[7] != "host") {
+        return std::nullopt;
+      }
+      const auto priority = parse_number<std::uint32_t>(fields[3]);
+      const auto address = parse_ipv4(fields[4]);
+      const auto port = parse_number<std::uint16_t>(fields[5]);
+      if (!priority || !address || !port) {
+        return std::nullopt;
+      }
+      return lan_candidate_t {std::move(fields), *priority, {*address, *port}};
     }
   }  // namespace
 
@@ -318,32 +372,19 @@ namespace webrtc_ice {
   }
 
   std::optional<std::string> address_from_stun_answer(std::span<const std::uint8_t> answer, const transaction_id_t &id) {
-    constexpr std::size_t header_size = 20;
     constexpr std::uint32_t binding_success = 0x0101;
     constexpr std::uint32_t mapped_address = 0x0001;
     constexpr std::uint32_t xor_mapped_address = 0x0020;
     constexpr std::uint8_t ipv4_family = 0x01;
 
-    if (answer.size() < header_size ||
-        read_big_endian(answer.first(2)) != binding_success ||
-        read_big_endian(answer.subspan(2, 2)) != answer.size() - header_size ||
-        !std::ranges::equal(answer.subspan(4, 4), stun_magic_cookie) ||
-        !std::ranges::equal(answer.subspan(8, 12), id)) {
+    const auto attributes = stun_attributes(answer, binding_success);
+    if (!attributes || !std::ranges::equal(answer.subspan(8, 12), id)) {
       return std::nullopt;
     }
 
     std::optional<std::string> plain_address;
-    auto attributes = answer.subspan(header_size);
-    while (attributes.size() >= 4) {
-      const auto type = read_big_endian(attributes.first(2));
-      const std::size_t size = read_big_endian(attributes.subspan(2, 2));
-      attributes = attributes.subspan(4);
-      if (size > attributes.size()) {
-        return std::nullopt;
-      }
-
-      const auto value = attributes.first(size);
-      if ((type == xor_mapped_address || type == mapped_address) && size >= 8 && value[1] == ipv4_family) {
+    for (const auto &[type, value] : *attributes) {
+      if ((type == xor_mapped_address || type == mapped_address) && value.size() >= 8 && value[1] == ipv4_family) {
         auto bits = read_big_endian(value.subspan(4, 4));
         if (type == xor_mapped_address) {
           bits ^= read_big_endian(stun_magic_cookie);
@@ -356,8 +397,6 @@ namespace webrtc_ice {
           plain_address = address.to_string();
         }
       }
-      // Attributes are padded to four bytes.
-      attributes = attributes.subspan(std::min((size + 3) & ~std::size_t {3}, attributes.size()));
     }
     return plain_address;
   }
@@ -399,29 +438,97 @@ namespace webrtc_ice {
     return result;
   }
 
-  std::optional<std::string> public_candidate(std::string_view candidate, std::string_view public_ipv4) {
-    // candidate:<foundation> <component> udp <priority> <address> <port> typ host [<name> <value>]...
-    const auto fields = split(candidate, " ");
-    if (fields.size() < 8 || lowercase(fields[2]) != "udp" || fields[6] != "typ" || fields[7] != "host") {
-      return std::nullopt;
-    }
+  std::optional<std::string> public_candidate(std::string_view candidate, std::string_view public_ipv4, std::optional<std::uint16_t> fixed_port) {
+    const auto lan = parse_lan_candidate(candidate);
     const auto public_address = parse_ipv4(public_ipv4);
-    const auto lan_address = parse_ipv4(fields[4]);
-    const auto priority = parse_number<std::uint32_t>(fields[3]);
-    if (!public_address || !lan_address || !priority || *public_address == *lan_address) {
+    // Without a router in between, only the fixed port adds anything to what the browser knows.
+    if (!lan || !public_address || (!fixed_port && *public_address == lan->endpoint.address())) {
       return std::nullopt;
     }
 
     // Rank it below every LAN address, which is the better path when both work
     // (RFC 8445, section 5.1.2): the highest byte stands for the candidate type.
-    constexpr std::uint32_t public_address_preference = 100;
-    const auto public_priority = public_address_preference << 24 | (*priority & 0xFFFFFF);
+    // The fixed port comes first: it is the one that a router forwards for sure.
+    const std::uint32_t public_address_preference = fixed_port ? 101 : 100;
+    const auto public_priority = public_address_preference << 24 | (lan->priority & 0xFFFFFF);
 
     // The added letter keeps the foundation different from the LAN candidate's.
-    auto line = std::format("{}p {} udp {} {} {} typ srflx raddr {} rport {}", fields[0], fields[1], public_priority, public_address->to_string(), fields[5], fields[4], fields[5]);
+    const auto &fields = lan->fields;
+    const auto port = fixed_port.value_or(lan->endpoint.port());
+    auto line = std::format("{}{} {} udp {} {} {} typ srflx raddr {} rport {}", fields[0], fixed_port ? 'f' : 'p', fields[1], public_priority, public_address->to_string(), port, fields[4], port);
     for (const auto field : std::span {fields}.subspan(8)) {
       line.append(" ").append(field);
     }
     return line;
+  }
+
+  std::optional<udp::endpoint> lan_endpoint(std::string_view candidate) {
+    const auto lan = parse_lan_candidate(candidate);
+    return lan ? std::optional {lan->endpoint} : std::nullopt;
+  }
+
+  asio::ip::address internet_facing_address() {
+    asio::io_context io;
+    udp::socket probe {io};
+    boost::system::error_code error;
+    // This picks a route like any packet to the internet would, but sends nothing.
+    probe.connect({asio::ip::make_address_v4("192.0.2.1"), 9}, error);
+    const auto local = probe.local_endpoint(error);
+    return error ? asio::ip::address {} : local.address();
+  }
+
+  std::optional<credentials_t> credentials(std::string_view answer_sdp) {
+    constexpr auto ufrag = "a=ice-ufrag:"sv;
+    constexpr auto password = "a=ice-pwd:"sv;
+
+    // Every part of the answer repeats them, because video, audio and input share a connection.
+    credentials_t result;
+    for (const auto line : split(answer_sdp, "\r\n")) {
+      if (result.ufrag.empty() && line.starts_with(ufrag)) {
+        result.ufrag = line.substr(ufrag.size());
+      } else if (result.password.empty() && line.starts_with(password)) {
+        result.password = line.substr(password.size());
+      }
+    }
+    return result.ufrag.empty() || result.password.empty() ? std::nullopt : std::optional {std::move(result)};
+  }
+
+  bool is_connection_check(std::span<const std::uint8_t> packet, const credentials_t &credentials) {
+    constexpr std::uint32_t binding_request = 0x0001;
+    constexpr std::uint32_t username = 0x0006;
+    constexpr std::uint32_t message_integrity = 0x0008;
+    constexpr std::size_t signature_size = 20;
+
+    const auto attributes = stun_attributes(packet, binding_request);
+    if (!attributes) {
+      return false;
+    }
+
+    // The username is "<our ufrag>:<the browser's>".
+    const auto name = std::ranges::find(*attributes, username, &stun_attribute_t::type);
+    const auto prefix = credentials.ufrag + ':';
+    if (name == attributes->end() || name->value.size() < prefix.size() || !std::ranges::equal(name->value.first(prefix.size()), prefix, {}, {}, [](char c) {
+          return static_cast<std::uint8_t>(c);
+        })) {
+      return false;
+    }
+    // Nothing behind the signature is protected by it.
+    const auto signature = std::ranges::find(name, attributes->end(), message_integrity, &stun_attribute_t::type);
+    if (signature == attributes->end() || signature->value.size() != signature_size) {
+      return false;
+    }
+
+    // It covers all that comes before it, but with a length that includes it (RFC 5389, section 15.4).
+    const auto covered_size = static_cast<std::size_t>(signature->value.data() - packet.data()) - 4;
+    const auto length = covered_size + 4 + signature_size - stun_header_size;
+    std::vector<std::uint8_t> covered {packet.begin(), packet.begin() + static_cast<std::ptrdiff_t>(covered_size)};
+    covered[2] = static_cast<std::uint8_t>(length >> 8);
+    covered[3] = static_cast<std::uint8_t>(length);
+
+    std::array<std::uint8_t, EVP_MAX_MD_SIZE> expected;
+    unsigned int expected_size = 0;
+    return HMAC(EVP_sha1(), credentials.password.data(), static_cast<int>(credentials.password.size()), covered.data(), covered.size(), expected.data(), &expected_size) &&
+           expected_size == signature_size &&
+           CRYPTO_memcmp(expected.data(), signature->value.data(), signature_size) == 0;
   }
 }  // namespace webrtc_ice
