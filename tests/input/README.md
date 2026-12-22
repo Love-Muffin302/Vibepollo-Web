@@ -119,3 +119,12 @@ adapter together with the driver's real Steam Controller encoder from the
 `third-party/libvirtualgamepad` submodule and checks all sixteen physical
 pad/trigger click combinations and their releases, the capability/profile
 gating of the `sc26_buttons_explicit` metadata bit, and the legacy fallbacks.
+
+# Input batching regression
+
+`python3 tests/input/test_input_batching.py` runs the production `batch()`
+functions, the queue dispatch and the relative-mouse and scroll handlers:
+movement and scrolling that wait in the queue are added up, a sum that does not
+fit in 16 bits ends the batch and leaves the first packet unchanged, a button,
+key or other packet type in between ends it too, and scrolls that cancel out
+send nothing.
