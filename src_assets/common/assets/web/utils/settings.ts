@@ -1,5 +1,5 @@
 import type { SettingsField } from '../configs/settingsSchema.ts';
-import { networkPortError, networkPortErrorKey } from './network.ts';
+import { isIpv4Address, isServerList, networkPortError, networkPortErrorKey } from './network.ts';
 
 export function acknowledgeSettings(
   original: Record<string, unknown>,
@@ -27,6 +27,18 @@ export function settingError(field: SettingsField | undefined, value: unknown): 
   }
   if (field.key === 'dd_manual_resolution' && !/^[1-9]\d*x[1-9]\d*$/i.test(String(value).trim()))
     return 'ui.settings.validation.resolution';
+  if (field.key === 'external_ip' && !isIpv4Address(String(value)))
+    return 'ui.settings.validation.ipv4';
+  if (field.key === 'webrtc_stun_servers' && !isServerList(String(value), 'stun'))
+    return 'ui.settings.validation.stun_servers';
+  if (field.key === 'webrtc_turn_servers' && !isServerList(String(value), 'turn'))
+    return 'ui.settings.validation.turn_servers';
+  // The settings file ends a value at a # and takes a leading [ for the start of a list.
+  if (
+    ['webrtc_turn_username', 'webrtc_turn_password'].includes(field.key) &&
+    /#|^\s*\[/.test(String(value))
+  )
+    return 'ui.settings.validation.unsupported_characters';
   if (['keybindings', 'dd_snapshot_exclude_devices'].includes(field.key)) {
     try {
       if (!Array.isArray(typeof value === 'string' ? JSON.parse(value) : value))

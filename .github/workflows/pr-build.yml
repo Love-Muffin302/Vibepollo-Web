@@ -71,6 +71,12 @@ jobs:
           python3 tests/input/test_vhf_keyboard_mouse_policy.py
           python3 tests/input/test_vhf_keyboard_mouse_integration.py
           python3 tests/input/test_scroll_backend_fallback.py
+      - name: Check that browser input messages become valid host packets
+        run: |
+          git submodule update --init --depth 1 third-party/moonlight-common-c
+          python3 tests/input/test_browser_input_messages.py
+      - name: Check that browsers outside the network are offered the public address
+        run: python3 tests/unit/test_webrtc_public_candidates.py . g++
       - name: Check SC2026 client-to-driver click fidelity and the firmware attribute relay
         # Missing fixtures in a Steam source remain a failure.
         if: env.VHF_SOURCE_REVISION != '7b000a2b060b4daeb0b5c6aa7b77ae1d81857e7a'

@@ -21,6 +21,7 @@ fragments={'CONTEXTS':s[start:end], 'OFFER':body(s,'  bool set_remote_offer(',' 
 for key,name in [('REMOTE_OK','on_set_remote_success'),('REMOTE_FAIL','on_set_remote_failure'),('ANSWER_OK','on_create_answer_success'),('ANSWER_FAIL','on_create_answer_failure'),('LOCAL_OK','on_set_local_success'),('LOCAL_FAIL','on_set_local_failure'),('STORE_ERROR','store_negotiation_error')]:fragments[key]=body(s,'    void '+name+'(','    ')
 fragments['DATA_CHANNEL']=body(s,'    void on_data_channel(void *user, lwrtc_data_channel_t *channel)','    ')
 fragments['HAS_LIFETIME']='1' if 'struct SessionPeerLifetime {' in s else '0'
+fragments['HAS_RELIABLE_INPUT']='1' if 'reliable_input_channel' in s else '0'
 template=Path(__file__).resolve().parents[1]/'support/webrtc_peer_lifetime/composition.cpp.in'
 text=template.read_text()
 for key,value in fragments.items():text=text.replace('@'+key+'@',value)

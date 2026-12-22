@@ -212,13 +212,13 @@ if (auto error = webrtc_stream::ensure_capture_started(options)) {
 }
 auto session = webrtc_stream::create_session(options);
 output["session"] = webrtc_session_to_json(session);
-output["ice_servers"] = load_webrtc_ice_servers();
+output["ice_servers"] = std::move(ice_servers);
 ```
 
 The response includes:
 
 - `session.id` (used as the URL path key everywhere else)
-- `ice_servers`: parsed from env var `SUNSHINE_WEBRTC_ICE_SERVERS` (see below)
+- `ice_servers`: STUN and TURN servers from the settings (see section 6)
 - `cert_fingerprint` / `cert_pem`: from `webrtc_stream::get_server_cert_*()` (server TLS cert info; useful for debugging/pinning)
 
 ### 5.3 Capture/encode start (server-side)
@@ -546,6 +546,8 @@ eventSource.onerror = () => { eventSource?.close(); startPolling(); };
 
 On the server, `getWebRTCIceStream()` (`src/confighttp.cpp`) continuously emits `event: candidate` messages and keepalives every ~2 seconds.
 
+libwebrtc only finds the host's LAN addresses. For browsers elsewhere, `get_local_candidates()` adds a copy of each one with the host's public address once that is known (see section 6).
+
 ### 5.7 Media: capture -> encode -> WebRTC sender pipeline
 
 Once the peer is connected, Sunshine must continuously deliver audio/video into libwebrtc. This is done by *bridging*:
@@ -686,10 +688,15 @@ If the peer/audio source isn’t created yet, frames are buffered briefly in `se
 
 #### 5.9.1 Client -> server input
 
-The browser captures mouse/keyboard/gamepad state and sends input over the "input" data channel.
+The browser captures mouse/keyboard/gamepad state and sends input over two data channels:
+
+- `input` never retransmits, so a lost packet cannot delay newer input. It carries pointer positions and movement, gamepad state, and clicks that have a position.
+- `input-reliable` retransmits. The v2 UI uses it for keys, text, and the buttons of a captured mouse, because a lost release would leave them held down on the host. It is optional: without it, everything goes over `input`.
 
 - `mouse_move` is sent as a compact binary message (`type=1, seq_u16, x_u16, y_u16`) so the server can cheaply drop out-of-order moves on the unordered/unreliable channel.
 - Other message types are currently sent as JSON.
+- `mouse_move_relative` (`dx`, `dy`) comes from a mouse that the page has captured with the Pointer Lock API, as first-person games need. Its buttons and wheel are sent without a position.
+- `text` is typed or pasted text. The server splits it into the UTF-8 packets that Moonlight clients also send, turns line breaks into Enter presses, and refuses more than 64 KiB in one message.
 
 Example (mouse move coalesced to rAF) from `attachInputCapture()`:
 
@@ -704,13 +711,12 @@ view.setUint16(5, Math.round(y * 65535), true); // y_u16
 send(out);
 ```
 
-On the server, the data channel is accepted only if its label is `"input"`:
+On the server, a data channel is accepted only if it has one of these two labels. Closing `input` ends the session; closing `input-reliable` does not:
 
 ```cpp
 // src/webrtc_stream.cpp
-const char *label = lwrtc_data_channel_label(channel);
-if (!label || std::string_view{label} != "input") { lwrtc_data_channel_release(channel); return; }
-lwrtc_data_channel_register_observer(channel, nullptr, &on_data_channel_message, ctx);
+const bool reliable = std::string_view {label} == "input-reliable";
+if (!reliable && std::string_view {label} != "input") return;
 ```
 
 `on_data_channel_message()` accepts both binary and JSON messages, maps them into Moonlight input packets, then injects via `input::passthrough(...)`:
@@ -718,6 +724,7 @@ lwrtc_data_channel_register_observer(channel, nullptr, &on_data_channel_message,
 ```cpp
 // src/webrtc_stream.cpp
 if (type == "mouse_move") input::passthrough(input_ctx, make_abs_mouse_move_packet(x, y));
+if (type == "mouse_move_relative") input::passthrough(input_ctx, make_rel_mouse_move_packet(dx, dy));
 if (type == "key_down")   input::passthrough(input_ctx, make_keyboard_packet(vk, false, mods));
 if (type == "gamepad_state") input::passthrough(input_ctx, make_gamepad_state_packet(...));
 ```
@@ -759,15 +766,14 @@ This keeps reconnects snappy in the common “disconnect → reconnect” case w
 
 ### ICE servers (STUN/TURN)
 
-`confighttp` loads ICE servers from `SUNSHINE_WEBRTC_ICE_SERVERS` as JSON:
+On a LAN or VPN, browser and host reach each other without help. Elsewhere, they need to know their public addresses (STUN) or a relay (TURN). `src/webrtc_ice.cpp` provides both from these settings:
 
-```cpp
-// src/confighttp.cpp
-auto env = std::getenv("SUNSHINE_WEBRTC_ICE_SERVERS");
-auto parsed = nlohmann::json::parse(env);
-```
+| Setting | Used for |
+| --- | --- |
+| `webrtc_stun_servers`, `webrtc_turn_servers`, `webrtc_turn_username`, `webrtc_turn_password` | The browser's `iceServers`, and finding the host's public address |
+| `external_ip` | The host's public address, if set |
 
-Example value:
+The environment variable `SUNSHINE_WEBRTC_ICE_SERVERS` replaces the server settings with a JSON list that is passed on as it is:
 
 ```json
 [
@@ -776,7 +782,19 @@ Example value:
 ]
 ```
 
-If unset, Sunshine returns an empty list and the browser will rely on host-candidate connectivity only (often sufficient on LAN, insufficient across NAT).
+`browser_servers()` leaves out entries that a browser would refuse, because a single one makes `new RTCPeerConnection()` throw. What it left out is logged as a warning, without the entry itself, which may contain a password.
+
+The C bridge to libwebrtc takes no ICE servers, so the host never learns its public address from the library or connects through a relay. Without that address, STUN and TURN on the browser's side achieve nothing: the browser has no address to send to, and a TURN server drops packets from an address the browser didn't announce. So the host asks for it with its own STUN request (`find_public_ipv4()`), and offers each LAN candidate again with the public address and the same port (`public_candidate()`). The request runs on a separate thread while capture starts, and the session goes on without an answer.
+
+What to expect, by how the routers choose the public port of a connection:
+
+| Host's router | Browser's router | STUN only | TURN |
+| --- | --- | --- | --- |
+| Keeps the port (most home routers) | Keeps the port | Direct | Direct |
+| Keeps the port | New port for every connection | No connection | Relayed |
+| New port for every connection | Any | No connection | Relayed |
+
+These results come from Linux routers in network namespaces with coturn, and with Chromium in place of the host. The host always sends UDP, so a network that blocks UDP can only be on the browser's side, with `?transport=tcp` on the TURN server.
 
 ### Codec selection and browser capability fallback
 

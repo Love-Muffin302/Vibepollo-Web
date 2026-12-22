@@ -52,6 +52,32 @@ export function networkPortRows(value: unknown): NetworkPortRow[] {
   ];
 }
 
+export function isIpv4Address(value: string): boolean {
+  const parts = value.trim().split('.');
+  return parts.length === 4 && parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255);
+}
+
+// What the host understands (parse_server in src/webrtc_ice.cpp): a name or
+// address with an optional port, or a complete STUN or TURN URL.
+const serverPatterns = {
+  stun: /^(stuns?:(\/\/)?)?([\w.-]+|\[[\da-f:.]+\])(:(?<port>\d{1,5}))?$/i,
+  turn: /^(turns?:(\/\/)?)?([\w.-]+|\[[\da-f:.]+\])(:(?<port>\d{1,5}))?(\?transport=(udp|tcp))?$/i,
+};
+
+export function isServerList(value: string, kind: 'stun' | 'turn'): boolean {
+  // The settings file would take a value that starts with a bracket for a list.
+  if (value.trim().startsWith('[')) return false;
+  return value
+    .split(/[\s,]+/)
+    .filter(Boolean)
+    .every((entry) => {
+      const match = serverPatterns[kind].exec(entry);
+      if (!match) return false;
+      const port = Number(match.groups?.port ?? 3478);
+      return port >= 1 && port <= 65535;
+    });
+}
+
 export function networkPortErrorKey(error: NetworkPortError | undefined): string | undefined {
   if (!error) return undefined;
   return `ui.settings.validation.port_${error.replace('-', '_')}`;

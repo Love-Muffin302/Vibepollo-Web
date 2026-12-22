@@ -72,6 +72,7 @@
 #include "webrtc_capture_owner.h"
 #include "video.h"
 #include "video_colorspace.h"
+#include "webrtc_ice.h"
 #include "webrtc_stream.h"
 
 #ifdef _WIN32
@@ -130,6 +131,7 @@ namespace webrtc_stream {
     constexpr std::size_t kMaxVideoFrames = 4;
     constexpr std::size_t kMaxAudioFrames = 4;
     constexpr short kAbsCoordinateMax = 32767;
+    constexpr std::size_t kMaxTextInputBytes = 64 * 1024;
     constexpr int kDefaultWidth = 1920;
     constexpr int kDefaultHeight = 1080;
     constexpr int kDefaultFps = 60;
@@ -1388,6 +1390,18 @@ namespace webrtc_stream {
       return data;
     }
 
+    std::vector<uint8_t> make_rel_mouse_move_packet(int16_t delta_x, int16_t delta_y) {
+      NV_REL_MOUSE_MOVE_PACKET packet {};
+      packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
+      packet.header.magic = util::endian::little<std::uint32_t>(MOUSE_MOVE_REL_MAGIC_GEN5);
+      packet.deltaX = util::endian::big(delta_x);
+      packet.deltaY = util::endian::big(delta_y);
+
+      std::vector<uint8_t> data(sizeof(packet));
+      std::memcpy(data.data(), &packet, sizeof(packet));
+      return data;
+    }
+
     std::vector<uint8_t> make_mouse_button_packet(int button, bool release) {
       NV_MOUSE_BUTTON_PACKET packet {};
       packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
@@ -1437,6 +1451,71 @@ namespace webrtc_stream {
       std::vector<uint8_t> data(sizeof(packet));
       std::memcpy(data.data(), &packet, sizeof(packet));
       return data;
+    }
+
+    std::vector<uint8_t> make_text_packet(std::string_view text) {
+      NV_UNICODE_PACKET packet {};
+      const auto length = std::min(text.size(), sizeof(packet.text));
+      const auto total_size = sizeof(packet.header) + length;
+      packet.header.size = util::endian::big(static_cast<std::uint32_t>(total_size - sizeof(packet.header.size)));
+      packet.header.magic = util::endian::little<std::uint32_t>(UTF8_TEXT_EVENT_MAGIC);
+      std::memcpy(packet.text, text.data(), length);
+
+      std::vector<uint8_t> data(total_size);
+      std::memcpy(data.data(), &packet, total_size);
+      return data;
+    }
+
+    /**
+     * @brief Convert typed or pasted browser text into host input packets.
+     *
+     * A host text event carries at most UTF8_TEXT_EVENT_MAX_COUNT bytes, so
+     * longer text is split between characters. Line breaks become Enter
+     * presses because text fields ignore an injected line-feed character.
+     * @param text Valid UTF-8. The JSON parser has already rejected anything else.
+     */
+    std::vector<std::vector<uint8_t>> make_text_input_packets(std::string_view text) {
+      constexpr short enter_key = 0x0D;
+      std::vector<std::vector<uint8_t>> packets;
+      std::string chunk;
+      const auto flush_chunk = [&]() {
+        if (!chunk.empty()) {
+          packets.push_back(make_text_packet(chunk));
+          chunk.clear();
+        }
+      };
+
+      std::size_t offset = 0;
+      while (offset < text.size()) {
+        const auto lead = static_cast<unsigned char>(text[offset]);
+        if (lead == '\r' || lead == '\n') {
+          flush_chunk();
+          packets.push_back(make_keyboard_packet(enter_key, false, 0));
+          packets.push_back(make_keyboard_packet(enter_key, true, 0));
+          offset += text.substr(offset, 2) == "\r\n" ? 2 : 1;
+          continue;
+        }
+
+        std::size_t character_size = 1;
+        if (lead >= 0xF0) {
+          character_size = 4;
+        } else if (lead >= 0xE0) {
+          character_size = 3;
+        } else if (lead >= 0x80) {
+          character_size = 2;
+        }
+        const auto character = text.substr(offset, character_size);
+        offset += character.size();
+        if ((lead < 0x20 && lead != '\t') || lead == 0x7F) {
+          continue;
+        }
+        if (chunk.size() + character.size() > UTF8_TEXT_EVENT_MAX_COUNT) {
+          flush_chunk();
+        }
+        chunk.append(character);
+      }
+      flush_chunk();
+      return packets;
     }
 
     void write_netfloat(netfloat &out, float value) {
@@ -1561,6 +1640,18 @@ namespace webrtc_stream {
       return 0;
     }
 
+    int16_t mouse_delta_from_json(const nlohmann::json &message, const char *key) {
+      const auto value = message.find(key);
+      if (value == message.end() || !value->is_number()) {
+        return 0;
+      }
+      const auto delta = value->get<double>();
+      if (!std::isfinite(delta)) {
+        return 0;
+      }
+      return static_cast<int16_t>(std::lround(std::clamp(delta, -32768.0, 32767.0)));
+    }
+
 #ifdef SUNSHINE_ENABLE_WEBRTC
     void request_webrtc_latency_resync(std::string_view session_id);
 #endif
@@ -1601,6 +1692,16 @@ namespace webrtc_stream {
         input::passthrough(input_ctx, make_abs_mouse_move_packet(x, y), input_permission);
         return;
       }
+      if (type == "mouse_move_relative") {
+        // Sent while the browser holds pointer lock, when there is no cursor
+        // position to report and games read raw movement instead.
+        const auto delta_x = mouse_delta_from_json(message, "dx");
+        const auto delta_y = mouse_delta_from_json(message, "dy");
+        if (delta_x != 0 || delta_y != 0) {
+          input::passthrough(input_ctx, make_rel_mouse_move_packet(delta_x, delta_y), input_permission);
+        }
+        return;
+      }
       if (type == "mouse_down" || type == "mouse_up") {
         if (message.contains("x") && message.contains("y")) {
           const double x = message.value("x", 0.0);
@@ -1639,6 +1740,22 @@ namespace webrtc_stream {
           mods = modifiers_from_json(message["modifiers"]);
         }
         input::passthrough(input_ctx, make_keyboard_packet(*key_code, type == "key_up", mods), input_permission);
+        return;
+      }
+      if (type == "text") {
+        const auto text = message.find("text");
+        if (text == message.end() || !text->is_string()) {
+          return;
+        }
+        const auto &value = text->get_ref<const std::string &>();
+        if (value.size() > kMaxTextInputBytes) {
+          BOOST_LOG(warning) << "WebRTC: ignoring " << value.size() << " bytes of text input (maximum "
+                             << kMaxTextInputBytes << ')';
+          return;
+        }
+        for (auto &packet : make_text_input_packets(value)) {
+          input::passthrough(input_ctx, std::move(packet), input_permission);
+        }
         return;
       }
       if (type == "gamepad_connect") {
@@ -1801,6 +1918,7 @@ namespace webrtc_stream {
       lwrtc_audio_track_t *audio_track = nullptr;
       lwrtc_video_track_t *video_track = nullptr;
       std::shared_ptr<lwrtc_data_channel_t> input_channel;
+      std::shared_ptr<lwrtc_data_channel_t> reliable_input_channel;
 
       // Never hold the session or retirement mutex across an SDK call. An SDK
       // may synchronously dispatch its completion on another thread and wait.
@@ -1851,12 +1969,17 @@ namespace webrtc_stream {
           lwrtc_data_channel_unregister_observer(input_channel.get());
           lwrtc_data_channel_close(input_channel.get());
         }
+        if (reliable_input_channel) {
+          lwrtc_data_channel_unregister_observer(reliable_input_channel.get());
+          lwrtc_data_channel_close(reliable_input_channel.get());
+        }
       }
 
       ~SessionPeerLifetime() {
         retire();
         if (peer) lwrtc_peer_release(peer);
         input_channel.reset();
+        reliable_input_channel.reset();
         if (audio_track) lwrtc_audio_track_release(audio_track);
         if (video_track) lwrtc_video_track_release(video_track);
         encoded_video_source.reset();
@@ -1982,6 +2105,8 @@ namespace webrtc_stream {
 
       std::vector<LocalCandidate> local_candidates;
       std::size_t local_candidate_counter = 0;
+      std::shared_future<std::string> public_ipv4;
+      std::size_t public_candidates_checked = 0;  // how many of local_candidates were looked at
 
       std::shared_ptr<platf::img_t> last_video_frame;
       std::optional<std::chrono::steady_clock::time_point> last_video_push;
@@ -4015,20 +4140,36 @@ namespace webrtc_stream {
       SessionPeerLifetime::call_t peer_call {lifetime};
       if (!peer_call) return;
       const char *label = lwrtc_data_channel_label(channel);
-      if (!label || std::string_view {label} != "input") return;
+      if (!label) return;
+      // "input" never retransmits, so a lost packet cannot delay newer motion.
+      // Keys, text and captured mouse buttons use "input-reliable", because a
+      // lost message would drop characters or leave a key held down.
+      const bool reliable = std::string_view {label} == "input-reliable";
+      if (!reliable && std::string_view {label} != "input") return;
       std::shared_ptr<lwrtc_data_channel_t> previous;
       {
         std::lock_guard lg {session_mutex};
         auto it = sessions.find(ctx->id);
         if (it == sessions.end() || it->second.peer_lifetime != lifetime) return;
-        previous = std::exchange(lifetime->input_channel, incoming);
-        it->second.input_channel = channel;
-        ctx->mouse_move_seq_initialized.store(false, std::memory_order_release);
-        ctx->last_mouse_move_seq.store(0, std::memory_order_release);
-        ctx->last_mouse_move_at_ms.store(0, std::memory_order_release);
+        if (reliable) {
+          previous = std::exchange(lifetime->reliable_input_channel, incoming);
+        } else {
+          previous = std::exchange(lifetime->input_channel, incoming);
+          it->second.input_channel = channel;
+          ctx->mouse_move_seq_initialized.store(false, std::memory_order_release);
+          ctx->last_mouse_move_seq.store(0, std::memory_order_release);
+          ctx->last_mouse_move_at_ms.store(0, std::memory_order_release);
+        }
       }
       if (previous) lwrtc_data_channel_unregister_observer(previous.get());
-      lwrtc_data_channel_register_observer(channel, &on_data_channel_state, &on_data_channel_message, ctx);
+      // Closing "input" ends the session; the browser can fall back to it if
+      // only the reliable channel closes.
+      lwrtc_data_channel_register_observer(
+        channel,
+        reliable ? nullptr : &on_data_channel_state,
+        &on_data_channel_message,
+        ctx
+      );
     }
 
     void on_set_local_success(void *user) {
@@ -5810,6 +5951,7 @@ namespace webrtc_stream {
     session.state.profile = options.profile;
     session.state.client_name = options.client_name;
     session.state.client_uuid = options.client_uuid;
+    session.public_ipv4 = options.public_ipv4;
     session.video_config = build_video_config(options);
     apply_rtsp_video_overrides(session.video_config, rtsp_config);
     apply_rtx_hdr_stream_policy(session.video_config);
@@ -6530,6 +6672,37 @@ namespace webrtc_stream {
     return true;
   }
 
+  namespace {
+    void append_local_candidate(Session &session, std::string mid, int mline_index, std::string candidate) {
+      Session::LocalCandidate entry;
+      entry.mid = std::move(mid);
+      entry.mline_index = mline_index;
+      entry.candidate = std::move(candidate);
+      entry.index = ++session.local_candidate_counter;
+      session.local_candidates.emplace_back(std::move(entry));
+    }
+
+    // libwebrtc only finds addresses on the LAN. Once the public address is
+    // known, offer it to the browser as well, also for candidates still to come.
+    void append_public_candidates(Session &session) {
+      if (!session.public_ipv4.valid() || session.public_ipv4.wait_for(std::chrono::seconds {0}) != std::future_status::ready) {
+        return;
+      }
+      if (session.public_ipv4.get().empty()) {
+        BOOST_LOG(warning) << "WebRTC: no STUN or TURN server answered, so browsers outside this network may not be able to connect";
+        session.public_ipv4 = {};
+        return;
+      }
+      // The lines added here are walked over too, but have no public counterpart themselves.
+      while (session.public_candidates_checked < session.local_candidates.size()) {
+        const auto &local = session.local_candidates[session.public_candidates_checked++];
+        if (auto candidate = webrtc_ice::public_candidate(local.candidate, session.public_ipv4.get())) {
+          append_local_candidate(session, local.mid, local.mline_index, std::move(*candidate));
+        }
+      }
+    }
+  }  // namespace
+
   bool add_local_candidate(std::string_view id, std::string mid, int mline_index, std::string candidate) {
     std::lock_guard lg {session_mutex};
     auto it = sessions.find(std::string {id});
@@ -6537,12 +6710,7 @@ namespace webrtc_stream {
       return false;
     }
 
-    Session::LocalCandidate entry;
-    entry.mid = std::move(mid);
-    entry.mline_index = mline_index;
-    entry.candidate = std::move(candidate);
-    entry.index = ++it->second.local_candidate_counter;
-    it->second.local_candidates.emplace_back(std::move(entry));
+    append_local_candidate(it->second, std::move(mid), mline_index, std::move(candidate));
     return true;
   }
 
@@ -6607,6 +6775,7 @@ namespace webrtc_stream {
       return {};
     }
 
+    append_public_candidates(it->second);
     std::vector<IceCandidateInfo> results;
     for (const auto &candidate : it->second.local_candidates) {
       if (candidate.index <= since) {

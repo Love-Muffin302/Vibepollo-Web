@@ -2602,17 +2602,136 @@ These settings are host-wide and are not application runtime overrides.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            If no external IP address is given, Sunshine will attempt to automatically detect external ip-address.
+            The public IPv4 address of your network, for streaming to a browser outside of it (Windows hosts only).
+            If it is empty, Vibepollo asks the servers in [webrtc_stun_servers](#webrtc_stun_servers) and
+            [webrtc_turn_servers](#webrtc_turn_servers) for the address when a stream starts.
+            <br><br>
+            On its own, this option is enough only if the internet can reach the host directly, as with a cloud PC
+            or a host in the router's DMZ. Moonlight clients do not use it.
         </td>
     </tr>
     <tr>
         <td>Default</td>
-        <td colspan="2">Automatic</td>
+        <td colspan="2">@code{}
+            (empty)
+            @endcode</td>
     </tr>
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            external_ip = 123.456.789.12
+            external_ip = 203.0.113.7
+            @endcode</td>
+    </tr>
+</table>
+
+### webrtc_stun_servers
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Comma-separated list of STUN servers for streaming to a browser outside your network (Windows hosts
+            only). A STUN server tells Vibepollo and the browser under which public address they can be reached,
+            so that they can connect directly. This works with most home routers. It is not needed on your own
+            network or over a VPN such as Tailscale or WireGuard.
+            <br><br>
+            The stream does not pass through these servers, but their operators see the public IP address of the
+            host and of the browser.
+            @note{The browser must also be able to open the web UI, see
+            [origin_web_ui_allowed](#origin_web_ui_allowed). A VPN avoids opening the web UI to the internet.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            (empty)
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            webrtc_stun_servers = stun.l.google.com:19302
+            @endcode</td>
+    </tr>
+</table>
+
+### webrtc_turn_servers
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Comma-separated list of TURN servers for streaming to a browser outside your network (Windows hosts
+            only). A TURN server passes the whole stream on when there is no direct path, for example because the
+            browser uses a mobile network or one of the routers uses a new port for every connection (symmetric
+            NAT). A direct path is still used where there is one. TURN servers also answer STUN requests, so
+            [webrtc_stun_servers](#webrtc_stun_servers) can stay empty.
+            <br><br>
+            Add `?transport=tcp` to reach a server from networks that block UDP, and `turns:` in front for an
+            encrypted connection. Only the browser uses the server this way. The host itself always sends UDP.
+            @note{Without [webrtc_turn_username](#webrtc_turn_username) and
+            [webrtc_turn_password](#webrtc_turn_password), Vibepollo leaves these servers out.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            (empty)
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            webrtc_turn_servers = turn.example.com:3478,turn.example.com:3478?transport=tcp
+            @endcode</td>
+    </tr>
+</table>
+
+### webrtc_turn_username
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            The username for the servers in [webrtc_turn_servers](#webrtc_turn_servers).
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            (empty)
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            webrtc_turn_username = vibepollo
+            @endcode</td>
+    </tr>
+</table>
+
+### webrtc_turn_password
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            The password for the servers in [webrtc_turn_servers](#webrtc_turn_servers). It cannot contain a `#`
+            or start with a square bracket, because those have a meaning in the configuration file.
+            @attention{Every browser that starts a stream receives this password, so use an account made only
+            for this.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            (empty)
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            webrtc_turn_password = a-password-used-only-here
             @endcode</td>
     </tr>
 </table>

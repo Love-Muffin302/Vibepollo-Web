@@ -1025,6 +1025,8 @@ namespace config {
     {},  // external_ip
   };
 
+  webrtc_t webrtc;
+
   input_t input {
     {
       {0x10, 0xA0},
@@ -2138,7 +2140,14 @@ namespace config {
     config::sunshine.credentials_file = config::nvhttp.file_state;
     path_f(vars, "credentials_file", config::sunshine.credentials_file);
 
+    // A setting that was cleared is missing from the file, so drop the old value first.
+    nvhttp.external_ip.clear();
     string_f(vars, "external_ip", nvhttp.external_ip);
+    webrtc = {};
+    string_f(vars, "webrtc_stun_servers", webrtc.stun_servers);
+    string_f(vars, "webrtc_turn_servers", webrtc.turn_servers);
+    string_f(vars, "webrtc_turn_username", webrtc.turn_username);
+    string_f(vars, "webrtc_turn_password", webrtc.turn_password);
     list_prep_cmd_f(vars, "global_prep_cmd", config::sunshine.prep_cmds);
     list_prep_cmd_f(vars, "global_state_cmd", config::sunshine.state_cmds);
     list_server_cmd_f(vars, "server_cmd", config::sunshine.server_cmds);

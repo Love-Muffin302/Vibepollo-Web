@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n';
 
 import { apiGet, apiPost } from '@/api/client';
+import StreamKeyboard from '@/components/stream/StreamKeyboard.vue';
 import {
   AppButton,
   ConfirmDialog,
@@ -28,8 +29,24 @@ import {
   attachBrowserGamepadCapture,
   type BrowserGamepadCapture,
 } from '@/utils/webrtc/browserGamepad';
+import {
+  heldMouseButtons,
+  mouseCaptureSupported,
+  RelativeMouseMotion,
+  requestMouseCapture,
+} from '@/utils/webrtc/mouseCapture';
+import {
+  isStreamShortcut,
+  maxStreamTextLength,
+  type StreamKeyPress,
+} from '@/utils/webrtc/textInput';
 import type { SessionStatus } from '@/types/sessions';
-import type { EncodingType, StreamConfig, WebRtcStatsSnapshot } from '@/types/webrtc';
+import type {
+  EncodingType,
+  InputModifiers,
+  StreamConfig,
+  WebRtcStatsSnapshot,
+} from '@/types/webrtc';
 import { formatBitrate } from '@/utils/format';
 
 interface LaunchableApp {
@@ -54,15 +71,16 @@ interface StreamLaunchForm {
 
 interface PressedMouseButton {
   button: number;
-  modifiers: Record<string, boolean>;
-  x: number;
-  y: number;
+  modifiers: InputModifiers;
+  /** A captured mouse has no position. */
+  x?: number;
+  y?: number;
 }
 
 interface PressedKey {
   code: string;
   key: string;
-  modifiers: Record<string, boolean>;
+  modifiers: InputModifiers;
 }
 
 interface PointerPosition {
@@ -75,7 +93,7 @@ interface TouchPointerGesture {
   dragThresholdPx: number;
   dragging: boolean;
   lastPosition: PointerPosition;
-  modifiers: Record<string, boolean>;
+  modifiers: InputModifiers;
   startClientX: number;
   startClientY: number;
   startPosition: PointerPosition;
@@ -176,6 +194,10 @@ const nativeVideoFullscreen = ref(false);
 const playbackBlocked = ref(false);
 const pseudoFullscreen = ref(false);
 const autoFullscreen = ref(true);
+const canCaptureMouse = mouseCaptureSupported();
+const mouseCaptureEnabled = ref(false);
+const mouseCaptured = ref(false);
+const keyboardOpen = ref(false);
 const streamCollapsed = ref(false);
 const refreshError = ref('');
 const sessionActionError = ref('');
@@ -183,8 +205,14 @@ const sessionActionPending = ref(false);
 const sessionStatus = ref<SessionStatus | null>(null);
 const startAfterTerminate = ref(false);
 const streamError = ref('');
+const hostUnreachable = computed(
+  () => streamError.value === t('ui.browser_stream.errors.unreachable'),
+);
+const streamKeyboard = ref<InstanceType<typeof StreamKeyboard> | null>(null);
+const streamNotice = ref('');
 const streamSurface = ref<HTMLElement | null>(null);
 const standaloneWebApp = ref(false);
+const touchDevice = navigator.maxTouchPoints > 0;
 const terminateOpen = ref(false);
 const audioEl = ref<HTMLAudioElement | null>(null);
 const videoEl = ref<HTMLVideoElement | null>(null);
@@ -192,6 +220,11 @@ const failedAppCovers = ref(new Set<number>());
 const pressedKeys = new Map<string, PressedKey>();
 const pressedMouseButtons = new Map<number, PressedMouseButton>();
 const touchPointerGestures = new Map<number, TouchPointerGesture>();
+const mouseMotion = new RelativeMouseMotion();
+const pressedShortcutKeys = new Set<string>();
+const allMouseButtons = 0b11111;
+const keyTapMs = 50;
+const streamNoticeMs = 5000;
 const fullscreenExitHoldMs = 3000;
 const fullscreenExitSwipeThresholdPx = 120;
 const videoLatencyResetCooldownMs = 4000;
@@ -202,8 +235,11 @@ let fullscreenExitEscapePressed = false;
 let fullscreenExitHoldTimer: number | undefined;
 let fullscreenExitSwipe: { pointerId: number; startX: number; startY: number } | null = null;
 let fullscreenKeyboardLockRequest = 0;
+let ignoredMouseButtons = 0;
+let mouseCapturePending = false;
 let pageOverflowBeforePseudoFullscreen: { body: string; root: string } | null = null;
 let sessionStatusTimer: number | undefined;
+let streamNoticeTimer: number | undefined;
 let videoBufferOverloadedSince: number | null = null;
 let videoFrameCallbackHandle: number | undefined;
 let videoRenderOverloadedSince: number | null = null;
@@ -278,6 +314,7 @@ function loadSavedForm(): void {
         typeof saved.width === 'number' && Number.isFinite(saved.width) ? saved.width : form.width,
     });
     if (typeof saved.autoFullscreen === 'boolean') autoFullscreen.value = saved.autoFullscreen;
+    if (typeof saved.mouseCapture === 'boolean') mouseCaptureEnabled.value = saved.mouseCapture;
   } catch {
     // Settings are a convenience; malformed or unavailable storage uses defaults.
   }
@@ -291,6 +328,7 @@ function persistForm(): void {
       JSON.stringify({
         ...form,
         autoFullscreen: autoFullscreen.value,
+        mouseCapture: mouseCaptureEnabled.value,
         videoMaxFrameAgeMs: undefined,
       }),
     );
@@ -425,6 +463,16 @@ const inputReady = computed(
     isConnected.value &&
     inputForwarding.value &&
     inputChannelState.value === 'open',
+);
+
+const awaitingMouseCapture = computed(
+  () => inputReady.value && canCaptureMouse && mouseCaptureEnabled.value && !mouseCaptured.value,
+);
+
+const surfaceNotice = computed(
+  () =>
+    streamNotice.value ||
+    (awaitingMouseCapture.value ? t('ui.browser_stream.mouse.capture_hint') : ''),
 );
 
 const inputStatusLabel = computed(() => {
@@ -908,6 +956,7 @@ async function connect(resume: boolean): Promise<void> {
   playbackBlocked.value = false;
   isConnecting.value = true;
   connectionState.value = 'connecting';
+  let reachedHost = false;
   const config: StreamConfig = {
     appId: selectedAppId.value,
     audioChannels: 2,
@@ -930,9 +979,16 @@ async function connect(resume: boolean): Promise<void> {
     await browserSession.connect(config, {
       onConnectionState: (state) => {
         connectionState.value = state;
-        if (state === 'connected') stopSessionStatusPolling();
+        if (state === 'connected') {
+          reachedHost = true;
+          stopSessionStatusPolling();
+        }
         if (state === 'failed') {
-          streamError.value = t('ui.browser_stream.errors.connection_failed');
+          streamError.value = t(
+            reachedHost
+              ? 'ui.browser_stream.errors.connection_failed'
+              : 'ui.browser_stream.errors.unreachable',
+          );
         }
         if (state === 'failed' || state === 'disconnected' || state === 'closed') {
           cancelAutoFullscreen();
@@ -1077,13 +1133,100 @@ const overlayLines = computed(() => {
   ];
 });
 
-function modifiers(event: KeyboardEvent | MouseEvent | WheelEvent): Record<string, boolean> {
+function modifiers(event: KeyboardEvent | MouseEvent | WheelEvent): InputModifiers {
   return {
     alt: event.altKey,
     ctrl: event.ctrlKey,
     meta: event.metaKey,
     shift: event.shiftKey,
   };
+}
+
+function focusStreamSurface(): void {
+  try {
+    streamSurface.value?.focus({ preventScroll: true });
+  } catch {
+    streamSurface.value?.focus();
+  }
+}
+
+function showStreamNotice(message: string): void {
+  window.clearTimeout(streamNoticeTimer);
+  streamNotice.value = message;
+  streamNoticeTimer = window.setTimeout(() => {
+    streamNotice.value = '';
+  }, streamNoticeMs);
+}
+
+async function captureMouse(): Promise<void> {
+  const surface = streamSurface.value;
+  if (!surface || !inputReady.value || mouseCaptured.value || mouseCapturePending) return;
+  mouseCapturePending = true;
+  focusStreamSurface();
+  try {
+    await requestMouseCapture(surface);
+  } catch {
+    // Browsers also refuse for about a second after Esc released the mouse.
+    showStreamNotice(t('ui.browser_stream.mouse.capture_failed'));
+  } finally {
+    mouseCapturePending = false;
+  }
+}
+
+function releaseMouse(): void {
+  if (mouseCaptured.value) document.exitPointerLock();
+}
+
+function onPointerLockChange(): void {
+  const surface = streamSurface.value;
+  const captured = surface !== null && document.pointerLockElement === surface;
+  if (captured === mouseCaptured.value) return;
+  mouseCaptured.value = captured;
+  mouseMotion.reset();
+  // The click that captured the mouse is not meant for the host.
+  ignoredMouseButtons = captured ? allMouseButtons : 0;
+  releaseForwardedInput();
+  showStreamNotice(captured ? t('ui.browser_stream.mouse.captured') : '');
+  // The stream may have ended while the browser was still answering.
+  if (!inputReady.value) releaseMouse();
+}
+
+/**
+ * Sends the button changes that a pointer event carries. While one button is
+ * held, browsers report every other press and release only as a pointer move.
+ */
+function syncMouseButtons(event: PointerEvent, buttons: number, position?: PointerPosition): void {
+  const held = heldMouseButtons(buttons);
+  for (const { button } of pressedMouseButtons.values()) {
+    if (held.includes(button)) continue;
+    pressedMouseButtons.delete(button);
+    browserSession.sendInput({
+      ...position,
+      button,
+      modifiers: modifiers(event),
+      type: 'mouse_up',
+    });
+  }
+  for (const button of held) {
+    if (pressedMouseButtons.has(button)) continue;
+    const pressed = { ...position, button, modifiers: modifiers(event) };
+    pressedMouseButtons.set(button, pressed);
+    browserSession.sendInput({ ...pressed, type: 'mouse_down' });
+  }
+}
+
+/** Forwards how far a captured mouse moved, and its buttons. It has no position. */
+function sendCapturedMouse(event: PointerEvent): void {
+  const motion = mouseMotion.take(event.movementX, event.movementY);
+  if (motion) browserSession.sendInput({ ...motion, type: 'mouse_move_relative' });
+  ignoredMouseButtons = event.type === 'pointerdown' ? 0 : ignoredMouseButtons & event.buttons;
+  syncMouseButtons(event, event.buttons & ~ignoredMouseButtons);
+}
+
+/** Stops the browser's own menu and its Back and Forward buttons from taking clicks. */
+function keepClickForHost(event: MouseEvent): void {
+  if (!inputReady.value) return;
+  if (event.type === 'contextmenu' || event.button >= 3) event.preventDefault();
 }
 
 function pointerPosition(
@@ -1118,6 +1261,11 @@ function pointerPosition(
 
 function sendPointerMove(event: PointerEvent): void {
   if (!inputReady.value) return;
+  if (event.pointerType === 'mouse' && mouseCaptured.value) {
+    sendCapturedMouse(event);
+    return;
+  }
+  if (event.pointerType === 'mouse' && awaitingMouseCapture.value) return;
   if (event.pointerType === 'touch' && !touchPointerGestures.has(event.pointerId)) {
     event.preventDefault();
     return;
@@ -1162,10 +1310,23 @@ function sendPointerMove(event: PointerEvent): void {
     modifiers: modifiers(event),
     type: 'mouse_move',
   });
+  if (event.pointerType === 'mouse' && pressedMouseButtons.size > 0) {
+    syncMouseButtons(event, event.buttons, position);
+  }
 }
 
 function sendPointerButton(event: PointerEvent, type: 'mouse_down' | 'mouse_up'): void {
   if (!inputReady.value) return;
+  if (event.pointerType === 'mouse' && mouseCaptured.value) {
+    sendCapturedMouse(event);
+    return;
+  }
+  if (event.pointerType === 'mouse' && awaitingMouseCapture.value) {
+    if (type === 'mouse_down') void captureMouse();
+    return;
+  }
+  // A click can move the host's text cursor away from what was typed so far.
+  if (type === 'mouse_down') streamKeyboard.value?.startNewText();
   const surface = streamSurface.value;
   const touchLike = event.pointerType === 'touch' || event.pointerType === 'pen';
   if (touchLike) event.preventDefault();
@@ -1182,13 +1343,7 @@ function sendPointerButton(event: PointerEvent, type: 'mouse_down' | 'mouse_up')
     // Its stale coordinate must not reposition the host cursor a second time.
     return;
   }
-  if (!touchLike && surface && document.activeElement !== surface) {
-    try {
-      surface.focus({ preventScroll: true });
-    } catch {
-      surface.focus();
-    }
-  }
+  if (!touchLike && surface && document.activeElement !== surface) focusStreamSurface();
 
   const position =
     type === 'mouse_up' && touchGesture && !touchGesture.dragging
@@ -1258,8 +1413,8 @@ function sendPointerButton(event: PointerEvent, type: 'mouse_down' | 'mouse_up')
 }
 
 function sendWheel(event: WheelEvent): void {
-  if (!inputReady.value) return;
-  const position = pointerPosition(event);
+  if (!inputReady.value || awaitingMouseCapture.value) return;
+  const position = mouseCaptured.value ? {} : pointerPosition(event);
   if (!position) return;
   event.preventDefault();
   browserSession.sendInput({
@@ -1303,8 +1458,33 @@ function handleFullscreenExitHold(event: KeyboardEvent, type: 'key_down' | 'key_
   return true;
 }
 
+/** Runs the shortcuts that Moonlight users know, instead of sending them to the host. */
+function handleStreamShortcut(event: KeyboardEvent, type: 'key_down' | 'key_up'): boolean {
+  if (type === 'key_down' && !event.repeat) pressedShortcutKeys.delete(event.code);
+  if (pressedShortcutKeys.has(event.code)) {
+    // The rest of the same key press, whose modifiers may already be released.
+    if (type === 'key_up') pressedShortcutKeys.delete(event.code);
+    event.preventDefault();
+    return true;
+  }
+  if (type === 'key_up' || !inputReady.value) return false;
+  if (canCaptureMouse && isStreamShortcut(event, 'Z')) {
+    if (mouseCaptured.value) releaseMouse();
+    else void captureMouse();
+  } else if (isStreamShortcut(event, 'V')) {
+    void pasteClipboard();
+  } else {
+    return false;
+  }
+  event.preventDefault();
+  pressedShortcutKeys.add(event.code);
+  return true;
+}
+
 function sendKey(event: KeyboardEvent, type: 'key_down' | 'key_up'): void {
-  if (handleFullscreenExitHold(event, type)) return;
+  if (handleStreamShortcut(event, type)) return;
+  // Games open their menu with Esc, so a captured stream receives it as well.
+  if (handleFullscreenExitHold(event, type) && !mouseCaptured.value) return;
   if (!inputReady.value) return;
   event.preventDefault();
   if (type === 'key_down') {
@@ -1319,6 +1499,50 @@ function sendKey(event: KeyboardEvent, type: 'key_down' | 'key_up'): void {
     repeat: event.repeat,
     type,
   });
+}
+
+/** Holds the key briefly, for games that check the keyboard only once per frame. */
+function tapKey(press: StreamKeyPress): void {
+  if (!inputReady.value) return;
+  const previous = pressedKeys.get(press.code);
+  if (previous) releaseKey(previous);
+  pressedKeys.set(press.code, press);
+  browserSession.sendInput({ ...press, repeat: false, type: 'key_down' });
+  window.setTimeout(() => releaseKey(press), keyTapMs);
+}
+
+function releaseKey(pressed: PressedKey): void {
+  if (pressedKeys.get(pressed.code) !== pressed) return;
+  pressedKeys.delete(pressed.code);
+  browserSession.sendInput({ ...pressed, repeat: false, type: 'key_up' });
+}
+
+function sendText(text: string): void {
+  if (!inputReady.value) return;
+  if (text.length > maxStreamTextLength) {
+    const max = maxStreamTextLength.toLocaleString();
+    showStreamNotice(t('ui.browser_stream.paste.too_long', { max }));
+    return;
+  }
+  browserSession.sendInput({ text, type: 'text' });
+}
+
+async function pasteClipboard(): Promise<void> {
+  if (!keyboardOpen.value) focusStreamSurface();
+  let text: string;
+  try {
+    text = await navigator.clipboard.readText();
+  } catch {
+    showStreamNotice(t('ui.browser_stream.paste.blocked'));
+    return;
+  }
+  if (!text) {
+    showStreamNotice(t('ui.browser_stream.paste.empty'));
+    return;
+  }
+  // Keys still held from the shortcut would turn the text into commands.
+  releaseForwardedInput();
+  sendText(text);
 }
 
 function startFullscreenExitSwipe(event: PointerEvent): void {
@@ -1477,13 +1701,7 @@ function toggleStreamCollapsed(): void {
 
   if (!collapsed && streamSurfaceFocusedBeforeCollapse && isConnected.value) {
     window.requestAnimationFrame(() => {
-      if (!streamCollapsed.value && inputReady.value) {
-        try {
-          streamSurface.value?.focus({ preventScroll: true });
-        } catch {
-          streamSurface.value?.focus();
-        }
-      }
+      if (!streamCollapsed.value && inputReady.value) focusStreamSurface();
     });
   }
 }
@@ -1585,6 +1803,7 @@ function onFullscreenChange(): void {
     cancelFullscreenExitHold(false);
     finishFullscreenExitSwipe();
     releaseFullscreenKeyboardLock();
+    releaseMouse();
   }
 }
 
@@ -1634,6 +1853,7 @@ function exitPseudoFullscreen(): void {
 
 async function exitFullscreen(): Promise<void> {
   releaseFullscreenKeyboardLock();
+  releaseMouse();
 
   if (currentFullscreenElement()) {
     const webkitDocument = document as WebKitFullscreenDocument;
@@ -1671,7 +1891,16 @@ watch(inputForwarding, (enabled, wasEnabled) => {
   syncGamepadCapture();
 });
 
-watch(inputReady, syncGamepadCapture);
+watch(mouseCaptureEnabled, (enabled) => {
+  if (!enabled) releaseMouse();
+});
+
+watch(inputReady, (ready) => {
+  syncGamepadCapture();
+  if (ready) return;
+  releaseMouse();
+  keyboardOpen.value = false;
+});
 watch(
   () => form.fps,
   () => {
@@ -1682,7 +1911,7 @@ watch(
     );
   },
 );
-watch([form, autoFullscreen], persistForm, { deep: true });
+watch([form, autoFullscreen, mouseCaptureEnabled], persistForm, { deep: true });
 
 onMounted(() => {
   loadSavedForm();
@@ -1694,6 +1923,7 @@ onMounted(() => {
   document.addEventListener('fullscreenchange', onFullscreenChange);
   document.addEventListener('webkitfullscreenchange', onFullscreenChange as EventListener);
   document.addEventListener('visibilitychange', onVisibilityChange);
+  document.addEventListener('pointerlockchange', onPointerLockChange);
   videoEl.value?.addEventListener('webkitbeginfullscreen', onNativeVideoFullscreenBegin);
   videoEl.value?.addEventListener('webkitendfullscreen', onNativeVideoFullscreenEnd);
 });
@@ -1708,8 +1938,11 @@ onBeforeUnmount(() => {
   document.removeEventListener('fullscreenchange', onFullscreenChange);
   document.removeEventListener('webkitfullscreenchange', onFullscreenChange as EventListener);
   document.removeEventListener('visibilitychange', onVisibilityChange);
+  document.removeEventListener('pointerlockchange', onPointerLockChange);
   videoEl.value?.removeEventListener('webkitbeginfullscreen', onNativeVideoFullscreenBegin);
   videoEl.value?.removeEventListener('webkitendfullscreen', onNativeVideoFullscreenEnd);
+  window.clearTimeout(streamNoticeTimer);
+  releaseMouse();
   releaseForwardedInput();
   stopVideoFrameLatencyMonitoring();
   void disconnect(false);
@@ -1758,6 +1991,14 @@ onBeforeUnmount(() => {
       announce="assertive"
     >
       {{ streamError }}
+      <template v-if="hostUnreachable" #actions>
+        <RouterLink
+          class="vs-button vs-button--secondary"
+          to="/settings?category=network#setting-webrtc_stun_servers"
+        >
+          {{ t('ui.browser_stream.network_settings') }}
+        </RouterLink>
+      </template>
     </InlineAlert>
 
     <InlineAlert
@@ -1911,7 +2152,9 @@ onBeforeUnmount(() => {
         class="stream-surface"
         v-show="!streamCollapsed"
         :class="{
+          'stream-surface--awaiting-mouse': awaitingMouseCapture,
           'stream-surface--interactive': inputReady,
+          'stream-surface--keyboard': keyboardOpen,
           'stream-surface--pseudo-fullscreen': pseudoFullscreen,
           'stream-surface--touch-exit': showFullscreenSwipeExit,
         }"
@@ -1926,6 +2169,9 @@ onBeforeUnmount(() => {
         @pointercancel="onPointerCaptureEnd"
         @lostpointercapture="onPointerCaptureEnd"
         @blur="releaseForwardedInput"
+        @contextmenu="keepClickForHost"
+        @mousedown="keepClickForHost"
+        @mouseup="keepClickForHost"
         @wheel="sendWheel"
       >
         <video ref="videoEl" autoplay muted playsinline disablepictureinpicture />
@@ -1939,6 +2185,9 @@ onBeforeUnmount(() => {
           <div v-for="line in overlayLines" :key="line" class="stream-performance-overlay__line">
             {{ line }}
           </div>
+        </div>
+        <div class="stream-surface__notice" role="status">
+          <span v-if="surfaceNotice">{{ surfaceNotice }}</span>
         </div>
         <div
           v-if="showFullscreenSwipeExit"
@@ -1957,7 +2206,7 @@ onBeforeUnmount(() => {
           {{ t('ui.browser_stream.exit_fullscreen_swipe_hint') }}
         </div>
         <div
-          v-if="fullscreenActive"
+          v-if="fullscreenActive && !mouseCaptured && !keyboardOpen"
           class="stream-surface__exit-fullscreen"
           @click.stop
           @keydown.stop
@@ -1971,6 +2220,32 @@ onBeforeUnmount(() => {
             <input v-model="showPerformanceOverlay" type="checkbox" />
             <span>{{ t('webrtc.show_performance_overlay') }}</span>
           </label>
+          <label
+            v-if="canCaptureMouse"
+            class="stream-surface__overlay-toggle stream-surface__mouse-toggle"
+          >
+            <input v-model="mouseCaptureEnabled" type="checkbox" />
+            <span>{{ t('ui.browser_stream.mouse.capture') }}</span>
+          </label>
+          <AppButton
+            v-if="touchDevice"
+            icon="keyboard"
+            icon-only
+            :label="t('ui.browser_stream.keyboard.show')"
+            :title="t('ui.browser_stream.keyboard.show')"
+            variant="secondary"
+            :disabled="!inputReady"
+            @click="streamKeyboard?.show()"
+          />
+          <AppButton
+            icon="clipboard"
+            icon-only
+            :label="t('ui.browser_stream.paste.action')"
+            :title="t('ui.browser_stream.paste.action')"
+            variant="secondary"
+            :disabled="!inputReady"
+            @click="pasteClipboard"
+          />
           <AppButton
             icon="x"
             :label="fullscreenExitControlLabel"
@@ -1990,6 +2265,14 @@ onBeforeUnmount(() => {
           <strong>{{ t('ui.browser_stream.status.connecting') }}</strong>
           <span>{{ t('ui.browser_stream.connecting_detail') }}</span>
         </div>
+        <StreamKeyboard
+          v-if="touchDevice && inputReady"
+          ref="streamKeyboard"
+          v-model:open="keyboardOpen"
+          :fullscreen="fullscreenActive"
+          @press="tapKey"
+          @text="sendText"
+        />
       </div>
 
       <div class="stream-stage__actions">
@@ -2029,6 +2312,23 @@ onBeforeUnmount(() => {
           variant="secondary"
           :disabled="!isConnected"
           @click="requestManualFullscreen"
+        />
+        <AppButton
+          v-if="isConnected && touchDevice"
+          icon="keyboard"
+          :label="t('ui.browser_stream.keyboard.show')"
+          variant="secondary"
+          :disabled="!inputReady"
+          @click="streamKeyboard?.show()"
+        />
+        <AppButton
+          v-if="isConnected"
+          icon="clipboard"
+          :label="t('ui.browser_stream.paste.action')"
+          variant="secondary"
+          :disabled="!inputReady"
+          @click="pasteClipboard"
+          @mousedown.prevent
         />
         <AppButton
           v-if="showInstallWebAppAction"
@@ -2249,6 +2549,23 @@ onBeforeUnmount(() => {
           </span>
         </label>
 
+        <label
+          class="stream-form__check"
+          :class="{ 'stream-form__check--disabled': !canCaptureMouse }"
+        >
+          <input v-model="mouseCaptureEnabled" type="checkbox" :disabled="!canCaptureMouse" />
+          <span>
+            <strong>{{ t('ui.browser_stream.controls.mouse_capture') }}</strong>
+            <small>
+              {{
+                canCaptureMouse
+                  ? t('ui.browser_stream.controls.mouse_capture_help')
+                  : t('ui.browser_stream.controls.mouse_capture_unsupported')
+              }}
+            </small>
+          </span>
+        </label>
+
         <label class="stream-form__check" :class="{ 'stream-form__check--disabled': !isConnected }">
           <input v-model="showPerformanceOverlay" type="checkbox" :disabled="!isConnected" />
           <span>
@@ -2264,6 +2581,8 @@ onBeforeUnmount(() => {
             <small>{{ t('webrtc.auto_fullscreen_desc') }}</small>
           </span>
         </label>
+
+        <p class="stream-shortcuts">{{ t('ui.browser_stream.controls.shortcuts') }}</p>
 
         <div class="browser-capabilities" aria-labelledby="browser-stream-capabilities-title">
           <h3 id="browser-stream-capabilities-title">
@@ -2527,6 +2846,15 @@ onBeforeUnmount(() => {
   user-select: none;
 }
 
+.stream-surface--awaiting-mouse {
+  cursor: pointer;
+}
+
+/* The extra keys get their own row, so that they never cover the video. */
+.stream-surface--keyboard {
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
 .stream-surface video {
   display: block;
   width: 100%;
@@ -2606,10 +2934,38 @@ onBeforeUnmount(() => {
   text-align: center;
 }
 
+.stream-surface__notice {
+  position: absolute;
+  z-index: 2;
+  top: max(var(--vs-space-16), env(safe-area-inset-top));
+  display: flex;
+  justify-content: center;
+  inset-inline: var(--vs-space-16);
+  pointer-events: none;
+}
+
+.stream-surface--touch-exit .stream-surface__notice {
+  top: max(4.75rem, calc(env(safe-area-inset-top) + 3.25rem));
+}
+
+.stream-surface__notice span {
+  max-width: 34rem;
+  padding: var(--vs-space-8) var(--vs-space-16);
+  border: 1px solid rgb(255 255 255 / 0.18);
+  border-radius: var(--vs-radius-control);
+  background: rgb(10 12 18 / 0.86);
+  color: rgb(255 255 255 / 0.94);
+  font-size: var(--vs-type-size-control);
+  text-align: center;
+}
+
 .stream-surface__exit-fullscreen {
   position: absolute;
   display: flex;
+  max-width: calc(100% - var(--vs-space-32));
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: var(--vs-space-8);
   z-index: 2;
   right: max(var(--vs-space-16), env(safe-area-inset-right));
@@ -2631,6 +2987,12 @@ onBeforeUnmount(() => {
   font-size: var(--vs-type-size-helper);
   touch-action: manipulation;
   backdrop-filter: blur(10px);
+}
+
+@media not all and (any-pointer: fine) {
+  .stream-surface__mouse-toggle {
+    display: none;
+  }
 }
 
 .stream-surface__overlay-toggle input {
@@ -2843,6 +3205,13 @@ onBeforeUnmount(() => {
 
 .stream-pacing__values {
   gap: var(--vs-space-12);
+}
+
+.stream-shortcuts {
+  margin-top: var(--vs-space-12);
+  color: var(--vs-color-text-secondary);
+  font-size: var(--vs-type-size-helper);
+  line-height: 1.4;
 }
 
 .browser-capabilities {

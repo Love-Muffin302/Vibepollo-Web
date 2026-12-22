@@ -4,7 +4,7 @@ import { localRoute, expect, test, type Page } from './fixtures';
 
 const screenshotDirectory = process.env.VIBEPOLLO_TEST_OUTPUT || process.env.VIBESHINE_TEST_OUTPUT || join(tmpdir(), 'vibepollo-ui-results');
 
-async function host(page: Page, config: Record<string, unknown> = {}) {
+async function host(page: Page, config: Record<string, unknown> = {}, platform = 'linux') {
   const patches: Record<string, unknown>[] = [];
   await localRoute(page, '**/api/**', async (route) => {
     const url = new URL(route.request().url());
@@ -32,7 +32,7 @@ async function host(page: Page, config: Record<string, unknown> = {}) {
       }
     } else if (path === '/api/metadata') {
       body = {
-        platform: 'linux',
+        platform,
         version: '1.0.0',
         encoder_status: { state: 'ready', h264: true },
         virtual_display: { capable: true, ready: true },
@@ -193,4 +193,84 @@ test('network search and the port deep link retain contextual warnings', async (
   await expect(
     page.getByText('Exposing the Web UI to the internet is a security risk!'),
   ).toBeVisible();
+});
+
+test('browser streaming servers are checked before saving and stored as typed', async ({
+  page,
+}) => {
+  const patches = await host(page, { port: 47989 }, 'windows');
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  await page.goto('/v2/settings?category=network#setting-webrtc_stun_servers');
+  const field = (key: string) => page.locator(`#setting-webrtc_${key}`);
+  const save = page.getByRole('button', { name: 'Save changes', exact: true });
+
+  await expect(field('stun_servers')).toBeFocused();
+  await expect(field('turn_username')).toHaveCount(0);
+  await expect(field('turn_password')).toHaveCount(0);
+
+  await field('stun_servers').fill('https://stun.example.com');
+  await save.click();
+  await expect(page.getByText('STUN servers: Enter servers such as')).toBeVisible();
+  await field('stun_servers').fill('stun.example.com:19302');
+
+  // A TURN server needs both credentials.
+  await field('turn_servers').fill('turn.example.com:3478?transport=tcp');
+  await save.click();
+  await expect(field('turn_username')).toBeFocused();
+  await field('turn_username').fill('player');
+  await save.click();
+  await expect(field('turn_password')).toBeFocused();
+  await expect(field('turn_password')).toHaveAttribute('type', 'password');
+
+  await field('turn_password').fill('cut#short');
+  await save.click();
+  await expect(page.getByText('TURN password: The settings file cannot store')).toBeVisible();
+  expect(patches).toEqual([]);
+
+  await field('turn_password').fill('kept whole');
+  await page.screenshot({
+    path: join(screenshotDirectory, 'network-browser-streaming-desktop.png'),
+    fullPage: true,
+  });
+  await save.click();
+  await expect
+    .poll(() => patches)
+    .toEqual([
+      {
+        webrtc_stun_servers: 'stun.example.com:19302',
+        webrtc_turn_servers: 'turn.example.com:3478?transport=tcp',
+        webrtc_turn_username: 'player',
+        webrtc_turn_password: 'kept whole',
+      },
+    ]);
+});
+
+test('browser streaming servers fit a phone', async ({ page }) => {
+  await host(
+    page,
+    {
+      port: 47989,
+      webrtc_turn_servers: 'turn.example.com:3478',
+      webrtc_turn_username: 'player',
+      webrtc_turn_password: 'secret',
+      external_ip: '203.0.113.7',
+    },
+    'windows',
+  );
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/v2/settings?category=network');
+  await expect(page.locator('#setting-webrtc_turn_password')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({
+    path: join(screenshotDirectory, 'network-browser-streaming-mobile.png'),
+    fullPage: true,
+  });
+});
+
+test('hosts without browser streaming do not offer its servers', async ({ page }) => {
+  await host(page, { port: 47989 }, 'linux');
+  await page.goto('/v2/settings?category=network');
+  await expect(page.locator('#setting-ping_timeout')).toBeVisible();
+  await expect(page.locator('#setting-webrtc_stun_servers')).toHaveCount(0);
+  await expect(page.getByText('Browser streaming from outside')).toHaveCount(0);
 });

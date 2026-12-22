@@ -148,10 +148,15 @@ export type InputMessage =
       ts: number;
     }
   | {
+      type: 'mouse_move_relative';
+      dx: number;
+      dy: number;
+    }
+  | {
       type: 'mouse_down' | 'mouse_up';
       button: number;
-      x: number;
-      y: number;
+      x?: number;
+      y?: number;
       modifiers: InputModifiers;
       ts: number;
     }
@@ -159,8 +164,8 @@ export type InputMessage =
       type: 'wheel';
       dx: number;
       dy: number;
-      x: number;
-      y: number;
+      x?: number;
+      y?: number;
       modifiers: InputModifiers;
       ts: number;
     }
@@ -171,6 +176,10 @@ export type InputMessage =
       repeat: boolean;
       modifiers: InputModifiers;
       ts: number;
+    }
+  | {
+      type: 'text';
+      text: string;
     }
   | {
       type: 'gamepad_connect';

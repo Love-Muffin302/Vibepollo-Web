@@ -19,6 +19,7 @@
 using namespace std::chrono_literals;
 #define SUNSHINE_ENABLE_WEBRTC
 #define HAS_LIFETIME @HAS_LIFETIME@
+#define HAS_RELIABLE_INPUT @HAS_RELIABLE_INPUT@
 struct Log {template<class T> Log &operator<<(const T &){return *this;}};
 #define BOOST_LOG(x) Log()
 namespace boost {bool iequals(const std::string &a,const std::string &b){return a==b;}}
@@ -39,12 +40,13 @@ struct lwrtc_video_source_t {};
 struct lwrtc_encoded_video_source_t {};
 struct lwrtc_audio_track_t {};
 struct lwrtc_video_track_t {};
-struct lwrtc_data_channel_t {};
+struct lwrtc_data_channel_t {const char *label="input";bool reports_state=false,reports_messages=false;};
 struct lwrtc_constraints_t {};
 std::vector<std::unique_ptr<lwrtc_peer_t>> peers;
 std::atomic_int invalid_uses=0,remote_calls=0,answer_calls=0,local_calls=0,candidate_calls=0;
 std::atomic_bool setup_under_map=false;
 std::atomic_int constraints_releases=0,factory_releases=0,audio_source_releases=0;
+std::atomic_int channel_unregisters=0,channel_closes=0,channel_releases=0;
 std::function<void()> candidate_hook,remote_hook,setup_hook,release_hook,channel_hook,answer_return_hook,local_return_hook;
 bool inline_callbacks=false,cross_thread_callbacks=false,fail_setup=false;int inline_failure_stage=-1;
 struct Completion {int stage;std::function<void()> ok,fail;};
@@ -64,11 +66,11 @@ void lwrtc_video_source_release(lwrtc_video_source_t *p){delete p;}
 void lwrtc_encoded_video_source_release(lwrtc_encoded_video_source_t *p){delete p;}
 void lwrtc_audio_track_release(lwrtc_audio_track_t *p){delete p;}
 void lwrtc_video_track_release(lwrtc_video_track_t *p){delete p;}
-void lwrtc_data_channel_release(lwrtc_data_channel_t *p){delete p;}
-const char *lwrtc_data_channel_label(lwrtc_data_channel_t *){if(channel_hook)channel_hook();return "input";}
-void lwrtc_data_channel_register_observer(lwrtc_data_channel_t *,void(*)(void*,int),void(*)(void*,const char*,int,int),void*){}
-void lwrtc_data_channel_unregister_observer(lwrtc_data_channel_t *){}
-void lwrtc_data_channel_close(lwrtc_data_channel_t *){}
+void lwrtc_data_channel_release(lwrtc_data_channel_t *p){++channel_releases;delete p;}
+const char *lwrtc_data_channel_label(lwrtc_data_channel_t *p){if(channel_hook)channel_hook();return p->label;}
+void lwrtc_data_channel_register_observer(lwrtc_data_channel_t *p,void(*state)(void*,int),void(*message)(void*,const char*,int,int),void*){p->reports_state=state!=nullptr;p->reports_messages=message!=nullptr;}
+void lwrtc_data_channel_unregister_observer(lwrtc_data_channel_t *p){++channel_unregisters;p->reports_state=p->reports_messages=false;}
+void lwrtc_data_channel_close(lwrtc_data_channel_t *){++channel_closes;}
 void lwrtc_encoded_video_source_set_keyframe_callback(lwrtc_encoded_video_source_t *,void(*)(void*),void*){}
 void lwrtc_encoded_video_source_set_rate_callback(lwrtc_encoded_video_source_t *,void(*)(void*,uint32_t,uint32_t),void*){}
 void lwrtc_peer_register_state_callback(lwrtc_peer_t *p,void(*)(void*,int),void*){access(p);}
@@ -181,6 +183,16 @@ int main(int argc,char **argv){std::cout.setf(std::ios::unitbuf);using namespace
  for(int stage=0;stage<3;++stage){reset();set_remote_offer("s","offer","offer");for(int i=0;i<stage;++i)complete();auto *peer=peers.back().get();close_session("s");const bool deferred=peer->releases==0 && peer->closes==1;const int before=answer_calls+local_calls;finish();check(deferred && peer->releases==1 && answer_calls+local_calls==before && invalid_uses==0,"DELETE retires pending stage "+std::to_string(stage)+" without raw-wrapper use/release");}
  reset();ready();Pause ice_delete;candidate_hook=[&]{ice_delete.stop();};auto ice_work=std::async(std::launch::async,[]{return add_ice_candidate("s","video",0,"ice");});ice_delete.reached();auto *peer=peers.back().get();close_session("s");const bool sdk_deferred=peer->closes==0 && peer->releases==0;ice_delete.resume();ice_work.get();check(sdk_deferred && peer->closes==1 && peer->releases==1 && invalid_uses==0,"DELETE defers SDK Close itself across admitted ICE call");
  reset();ready();Pause channel;channel_hook=[&]{channel.stop();};auto data_context=sessions.at("s").data_channel_context;auto channel_work=std::async(std::launch::async,[&]{on_data_channel(data_context.get(),new lwrtc_data_channel_t);});channel.reached();auto channel_terminal=std::async(std::launch::async,terminal);wait_closed();const bool channel_waited=channel_terminal.wait_for(15ms)==std::future_status::timeout;channel.resume();channel_work.get();channel_terminal.get();check(channel_waited && physical && invalid_uses==0,"actual data-channel callback drains before terminal recovery");
+#if HAS_RELIABLE_INPUT
+ {reset();ready();channel_unregisters=0;channel_closes=0;channel_releases=0;auto &session=sessions.at("s");auto channels=session.data_channel_context;auto lifetime=session.peer_lifetime;
+  auto *motion=new lwrtc_data_channel_t{"input"},*typed=new lwrtc_data_channel_t{"input-reliable"};
+  on_data_channel(channels.get(),motion);on_data_channel(channels.get(),typed);on_data_channel(channels.get(),new lwrtc_data_channel_t{"other"});
+  check(lifetime->input_channel.get()==motion && lifetime->reliable_input_channel.get()==typed && session.input_channel==motion && channel_releases==1,"motion and typed text keep separate channels and an unknown one is released");
+  check(motion->reports_messages && motion->reports_state && typed->reports_messages && !typed->reports_state,"both channels deliver messages but only the motion channel ends the session");
+  auto *replacement=new lwrtc_data_channel_t{"input-reliable"};on_data_channel(channels.get(),replacement);
+  check(lifetime->input_channel.get()==motion && lifetime->reliable_input_channel.get()==replacement && channel_unregisters==1 && channel_releases==2,"a replacement text channel leaves the motion channel in place");
+  lifetime.reset();close_session("s");check(channel_unregisters==3 && channel_closes==2 && channel_releases==4 && invalid_uses==0,"closing a session unregisters, closes and releases both channels");}
+#endif
  reset();set_remote_offer("s","offer","offer");auto *release_peer=peers.back().get();close_session("s");
  if(release_peer->releases!=0){finish();check(false,"callback count spans final retired wrapper/resource release");}
  else {Pause releasing;release_hook=[&]{releasing.stop();};auto callback_work=std::async(std::launch::async,[]{finish();});releasing.reached();auto release_terminal=std::async(std::launch::async,terminal);wait_closed();const bool release_waited=release_terminal.wait_for(15ms)==std::future_status::timeout;const bool no_physical=!physical;releasing.resume();callback_work.get();release_terminal.get();release_hook={};check(release_waited && no_physical && physical && release_peer->releases==1,"callback count spans final retired wrapper/resource release");}

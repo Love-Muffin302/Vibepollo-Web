@@ -1360,7 +1360,9 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload));
                     v-else
                     :id="`setting-${field.key}`"
                     :class="['vs-input', { monospace: field.monospace }]"
-                    :type="field.kind === 'number' ? 'number' : 'text'"
+                    :type="['number', 'password'].includes(field.kind) ? field.kind : 'text'"
+                    :autocomplete="field.kind === 'password' ? 'new-password' : undefined"
+                    :required="field.required"
                     :min="field.key === 'fec_percentage' && legacyFecZero ? undefined : field.min"
                     :max="field.max"
                     :step="field.step"

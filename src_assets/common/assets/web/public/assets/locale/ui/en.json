@@ -1161,7 +1161,11 @@
         "description": "Focus the stream for mouse, keyboard, and wheel input. Connected gamepads forward while input is enabled and this window is focused and visible.",
         "input": "Forward browser input",
         "input_help": "Click the stream, then use its mouse, keyboard, and wheel controls.",
+        "mouse_capture": "Capture mouse for games",
+        "mouse_capture_help": "Click the stream to lock the mouse to it and send its raw movement, as first-person games need. Press Esc to release it, or Ctrl+Alt+Shift+Z in fullscreen.",
+        "mouse_capture_unsupported": "This browser cannot capture the mouse.",
         "performance_overlay_help": "Show connection, decoder, and frame pacing details while streaming.",
+        "shortcuts": "Shortcuts while the stream has focus: Ctrl+Alt+Shift+Z captures or releases the mouse. Ctrl+Alt+Shift+V types the text on this device's clipboard.",
         "title": "Browser controls"
       },
       "desktop": "Desktop",
@@ -1172,6 +1176,7 @@
       "errors": {
         "connect": "Unable to start browser stream",
         "connection_failed": "The browser stream connection failed.",
+        "unreachable": "This browser found no path to the host. If it is outside your home network, set up a STUN or TURN server.",
         "inspect_browser": "This browser could not confirm its video decoding capabilities.",
         "load_apps": "The application library could not be loaded.",
         "playback": "Click to start browser playback",
@@ -1192,6 +1197,42 @@
         "description": "To remove Safari's address bar before opening fullscreen, tap Safari's Share button, choose Add to Home Screen, keep Open as Web App enabled, then launch Vibepollo from its Home Screen icon. Safari may still briefly show its own fullscreen exit control.",
         "done": "Got it",
         "title": "Set up iPad fullscreen"
+      },
+      "keyboard": {
+        "extra_keys": "Extra keys",
+        "field": "Type on the host",
+        "hide": "Hide keyboard",
+        "keys": {
+          "alt": "Alt",
+          "ctrl": "Ctrl",
+          "delete": "Del",
+          "down": "Down arrow",
+          "end": "End",
+          "escape": "Esc",
+          "home": "Home",
+          "left": "Left arrow",
+          "page_down": "PgDn",
+          "page_up": "PgUp",
+          "right": "Right arrow",
+          "shift": "Shift",
+          "tab": "Tab",
+          "up": "Up arrow",
+          "windows": "Win"
+        },
+        "show": "Keyboard"
+      },
+      "mouse": {
+        "capture": "Capture mouse",
+        "capture_failed": "The browser did not capture the mouse. Wait a second, then click the stream again.",
+        "capture_hint": "Click the stream to capture the mouse",
+        "captured": "Mouse captured. Press Ctrl+Alt+Shift+Z to release it."
+      },
+      "network_settings": "Open network settings",
+      "paste": {
+        "action": "Paste text",
+        "blocked": "The browser did not allow access to the clipboard.",
+        "empty": "The clipboard has no text to paste.",
+        "too_long": "This text is too long to type on the host. Paste at most {max} characters at a time."
       },
       "picker": {
         "cover_alt": "Box art for {name}",
@@ -1949,6 +1990,10 @@
         "network_access": {
           "title": "Access and connectivity"
         },
+        "network_browser_stream": {
+          "title": "Browser streaming from outside",
+          "description": "Only needed when the browser is outside your home network. Over a VPN such as Tailscale, leave these empty."
+        },
         "network_security": {
           "title": "Stream and browser security"
         },
@@ -2422,6 +2467,10 @@
         "port_dependent_high": "This base port would place the TCP listener at base + 21 above 65535. Choose a base port of at most 65514.",
         "port_range": "Choose a base port from 1029 through 65514 so all dependent listeners remain valid.",
         "resolution": "Enter a resolution such as 2560x1440.",
+        "ipv4": "Enter an IPv4 address such as 203.0.113.7.",
+        "stun_servers": "Enter servers such as stun.example.com:3478, separated by commas. Write an IPv6 address as stun:[2001:db8::1]:3478.",
+        "turn_servers": "Enter servers such as turn.example.com:3478, separated by commas. Write an IPv6 address as turn:[2001:db8::1]:3478.",
+        "unsupported_characters": "The settings file cannot store the character #, or a [ at the start.",
         "array": "Enter a JSON array; leave empty to use the default."
       },
       "everyday_help": {

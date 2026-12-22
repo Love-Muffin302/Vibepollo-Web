@@ -111,6 +111,62 @@ test('network base port bounds protect every derived listener', () => {
   assert.equal(networkPortError(65515), 'dependent-high');
 });
 
+test('STUN and TURN servers are accepted the way the host reads them', () => {
+  const stun = settingsFields.get('webrtc_stun_servers');
+  const turn = settingsFields.get('webrtc_turn_servers');
+  for (const value of [
+    '',
+    'stun.example.com',
+    'stun.example.com:19302, 198.51.100.4 stun2.example.com:65535,',
+    'STUN:stun.example.com:3478',
+    'stun://stun.example.com',
+    'stuns:stun.example.com:5349',
+    'stun:[2001:db8::1]:3478',
+  ])
+    assert.equal(settingError(stun, value), undefined, value);
+  for (const value of [
+    'turn.example.com:3478',
+    'turn.example.com?transport=udp,turns:turn.example.com:443?transport=TCP',
+    'turn:[2001:db8::1]:3478?transport=tcp',
+  ])
+    assert.equal(settingError(turn, value), undefined, value);
+
+  const wrong = [
+    'https://example.com',
+    'example.com:0',
+    'example.com:65536',
+    'example.com:',
+    'example.com:port',
+    'example.com/path',
+    'example.com?transport=tls',
+    '2001:db8::1',
+    // The settings file reads a leading bracket as the start of a list.
+    '[2001:db8::1]:3478',
+    'good.example.com,user:password@example.com',
+  ];
+  for (const value of [...wrong, 'example.com?transport=tcp', 'turn:example.com'])
+    assert.equal(settingError(stun, value), 'ui.settings.validation.stun_servers', value);
+  for (const value of [...wrong, 'stun:example.com'])
+    assert.equal(settingError(turn, value), 'ui.settings.validation.turn_servers', value);
+});
+
+test('the external address and TURN credentials are checked before saving', () => {
+  const externalIp = settingsFields.get('external_ip');
+  for (const value of ['', '203.0.113.7', ' 203.0.113.7 '])
+    assert.equal(settingError(externalIp, value), undefined, value);
+  for (const value of ['203.0.113', '203.0.113.256', '203.0.113.7.1', 'pc.example.com', '::1'])
+    assert.equal(settingError(externalIp, value), 'ui.settings.validation.ipv4', value);
+
+  for (const key of ['webrtc_turn_username', 'webrtc_turn_password']) {
+    const field = settingsFields.get(key);
+    for (const value of ['', 'p=a ss[w]ord"\\'])
+      assert.equal(settingError(field, value), undefined, value);
+    // The settings file would cut the first one short and misread the second.
+    for (const value of ['pass#word', '[password'])
+      assert.equal(settingError(field, value), 'ui.settings.validation.unsupported_characters');
+  }
+});
+
 test('invalid, empty, decimal and NaN network drafts show no fabricated listeners', () => {
   for (const value of ['', '1029.5', NaN, null, undefined, 'not-a-port']) {
     assert.equal(parseNetworkPort(value), null);

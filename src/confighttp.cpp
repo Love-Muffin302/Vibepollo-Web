@@ -76,6 +76,7 @@
 #include "stream.h"
 #include "host_stats.h"
 #include "video.h"
+#include "webrtc_ice.h"
 #include "webrtc_stream.h"
 
 #ifdef _WIN32
@@ -703,22 +704,13 @@ namespace confighttp {
     send_response(response, output_tree, {});
   }
 
-  nlohmann::json load_webrtc_ice_servers() {
-    auto env = std::getenv("SUNSHINE_WEBRTC_ICE_SERVERS");
-    if (!env || !*env) {
-      return nlohmann::json::array();
+  nlohmann::json load_webrtc_ice_servers(const webrtc_ice::settings_t &settings) {
+    const auto replacement = std::getenv("SUNSHINE_WEBRTC_ICE_SERVERS");
+    auto servers = webrtc_ice::browser_servers(settings, replacement ? replacement : "");
+    for (const auto &problem : servers.problems) {
+      BOOST_LOG(warning) << "WebRTC: "sv << problem;
     }
-
-    try {
-      auto parsed = nlohmann::json::parse(env);
-      if (parsed.is_array()) {
-        return parsed;
-      }
-    } catch (const std::exception &e) {
-      BOOST_LOG(warning) << "WebRTC: invalid SUNSHINE_WEBRTC_ICE_SERVERS: "sv << e.what();
-    }
-
-    return nlohmann::json::array();
+    return std::move(servers.list);
   }
 
   nlohmann::json webrtc_session_to_json(const webrtc_stream::SessionState &state) {
@@ -4154,6 +4146,18 @@ namespace confighttp {
       }
     }
 
+    webrtc_ice::settings_t ice_settings;
+    std::string external_ip;
+    {
+      // Saving the settings replaces these strings.
+      const auto settings_lock = config::acquire_apply_read_gate();
+      ice_settings = {config::webrtc.stun_servers, config::webrtc.turn_servers, config::webrtc.turn_username, config::webrtc.turn_password};
+      external_ip = config::nvhttp.external_ip;
+    }
+    auto ice_servers = load_webrtc_ice_servers(ice_settings);
+    // Runs while capture starts, so the answer is usually there before the browser needs it.
+    options.public_ipv4 = webrtc_ice::find_public_ipv4(external_ip, ice_servers);
+
     BOOST_LOG(debug) << "WebRTC: creating session";
     std::optional<std::string> capture_start_error;
 #ifdef _WIN32
@@ -4192,7 +4196,7 @@ namespace confighttp {
     output["session"] = webrtc_session_to_json(*session);
     output["cert_fingerprint"] = webrtc_stream::get_server_cert_fingerprint();
     output["cert_pem"] = webrtc_stream::get_server_cert_pem();
-    output["ice_servers"] = load_webrtc_ice_servers();
+    output["ice_servers"] = std::move(ice_servers);
     send_response(response, output);
   }
 
