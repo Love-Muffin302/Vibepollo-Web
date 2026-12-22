@@ -102,4 +102,7 @@ namespace confighttp::policy {
     mutable std::mutex _mutex;
     std::unordered_map<std::string, Entry> _entries;
   };
+
+  /// One count for both ways to try the password: the login page and basic authentication.
+  inline LoginAttemptLimiter login_attempts;
 }  // namespace confighttp::policy

@@ -28,7 +28,7 @@ namespace confighttp {
   protected:
     void SetUp() override {
       policy::RequestAuthDependencies deps;
-      deps.remote_allowed = [](const std::string &address) { return address == "127.0.0.1"; };
+      deps.remote_allowed = [](const std::string &address) { return address == "127.0.0.1" || address == "192.168.1.2"; };
       deps.credentials_configured = [this] { return credentials_configured; };
       deps.credentials_valid = [](const std::string &username, const std::string &password) { return username == "testuser" && password == "testpass"; };
       deps.bearer_valid = [](const std::string &, const std::string &, const std::string &) { return false; };
@@ -48,6 +48,7 @@ namespace confighttp {
         return decoded;
       };
       deps.https_port = [] { return std::uint16_t {47990}; };
+      deps.login_attempts = &login_attempts;
       auth = std::make_unique<policy::RequestAuthPolicy>(std::move(deps));
     }
 
@@ -55,6 +56,7 @@ namespace confighttp {
       return "Basic " + username + ":" + password;
     }
 
+    policy::LoginAttemptLimiter login_attempts {3};
     std::unique_ptr<policy::RequestAuthPolicy> auth;
     bool credentials_configured = true;
   };
@@ -241,6 +243,32 @@ namespace confighttp {
     EXPECT_EQ(result.code, SimpleWeb::StatusCode::success_ok);
     EXPECT_TRUE(result.body.empty());
     EXPECT_TRUE(result.headers.empty());
+  }
+
+  TEST_F(ConfigHttpCheckAuthTest, given_repeated_wrong_basic_credentials_when_checking_auth_then_should_make_the_address_wait) {
+    const auto check = [this](const std::string &address, const std::string &password) {
+      return auth->check(address, createBasicAuthHeader("testuser", password), "/api/test", "GET");
+    };
+    for (int attempt = 0; attempt < 3; ++attempt) {
+      EXPECT_EQ(check("127.0.0.1", "wrongpass").code, SimpleWeb::StatusCode::client_error_unauthorized);
+    }
+
+    // Not even the right password helps now. Otherwise the answer would still tell whether a guess was right.
+    const auto blocked = check("127.0.0.1", "testpass");
+    EXPECT_FALSE(blocked.ok);
+    EXPECT_EQ(blocked.code, SimpleWeb::StatusCode::client_error_too_many_requests);
+    EXPECT_NE(blocked.headers.find("Retry-After"), blocked.headers.end());
+    // The login page counts along.
+    EXPECT_FALSE(login_attempts.consume("127.0.0.1").allowed);
+    // Other computers don't have to wait.
+    EXPECT_TRUE(check("192.168.1.2", "testpass").ok);
+  }
+
+  TEST_F(ConfigHttpCheckAuthTest, given_many_requests_with_valid_basic_credentials_when_checking_auth_then_should_authorize_all) {
+    const auto auth_header = createBasicAuthHeader("testuser", "testpass");
+    for (int request = 0; request < 20; ++request) {
+      EXPECT_TRUE(auth->check("127.0.0.1", auth_header, "/api/test", "GET").ok);
+    }
   }
 
   TEST_F(ConfigHttpCheckAuthTest, given_invalid_bearer_token_when_checking_auth_then_should_return_forbidden) {

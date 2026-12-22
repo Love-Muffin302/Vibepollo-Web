@@ -1,5 +1,6 @@
 #pragma once
 
+#include "config_http_login_limiter.h"
 #include "http_auth.h"
 
 namespace confighttp::policy {
@@ -12,6 +13,7 @@ namespace confighttp::policy {
     boost::function<std::string(const std::string &)> decode_base64;
     boost::function<std::string(const std::string &)> cookie_unescape;
     boost::function<std::uint16_t()> https_port;
+    LoginAttemptLimiter *login_attempts = &policy::login_attempts;
   };
 
   class RequestAuthPolicy {

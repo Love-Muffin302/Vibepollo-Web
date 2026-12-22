@@ -6728,9 +6728,8 @@ namespace confighttp {
     }
     print_req(request);
 
-    static policy::LoginAttemptLimiter login_attempts;
     const std::string remote_address = net::addr_to_normalized_string(request->remote_endpoint().address());
-    const auto admission = login_attempts.consume(remote_address);
+    const auto admission = policy::login_attempts.consume(remote_address);
     if (!admission.allowed) {
       nlohmann::json body {{"status", false}, {"error", "Too many login attempts"}};
       SimpleWeb::CaseInsensitiveMultimap headers {
@@ -6769,7 +6768,7 @@ namespace confighttp {
       }
       APIResponse api_response = session_token_api.login(username, password, redirect_url, remember_me, user_agent, remote_address);
       if (api_response.status_code == StatusCode::success_ok) {
-        login_attempts.reset(remote_address);
+        policy::login_attempts.reset(remote_address);
       }
       write_api_response(response, api_response);
 

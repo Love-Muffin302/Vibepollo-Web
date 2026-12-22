@@ -69,7 +69,19 @@ namespace confighttp::policy {
     if (auth_header.empty()) return make_error(StatusCode::client_error_unauthorized, "Unauthorized");
     if (auth_header.starts_with("Bearer ")) return check_bearer(auth_header, path, method);
     if (auth_header.starts_with("Session ")) return check_session(auth_header);
-    if (const auto space = auth_header.find(' '); space != std::string::npos && boost::iequals(auth_header.substr(0, space), "Basic")) return check_basic(auth_header);
+    if (const auto space = auth_header.find(' '); space != std::string::npos && boost::iequals(auth_header.substr(0, space), "Basic")) {
+      // It is the login page's password, so guessing it here must not be any faster than there.
+      if (const auto admission = _dependencies.login_attempts->consume(remote_address); !admission.allowed) {
+        auto result = make_error(StatusCode::client_error_too_many_requests, "Too many login attempts");
+        result.headers.emplace("Retry-After", std::to_string(admission.retry_after.count()));
+        return result;
+      }
+      auto result = check_basic(auth_header);
+      if (result.ok) {
+        _dependencies.login_attempts->reset(remote_address);
+      }
+      return result;
+    }
     return make_error(StatusCode::client_error_unauthorized, "Unauthorized");
   }
 

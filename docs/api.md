@@ -123,6 +123,9 @@ All API calls require authentication. You can use either:
 - **Basic Authentication**: Use your admin username and password.
 - **API Token (recommended for automation)**: Use a generated token with fine-grained access control.
 
+After 8 wrong passwords within a minute, an address has to wait for a minute. Until then, its requests with a
+password get the status 429, whether the password is right or not. Tokens keep working.
+
 ### Generating an API Token
 
 **POST /api/token**
