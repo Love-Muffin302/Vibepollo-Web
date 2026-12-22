@@ -13,6 +13,7 @@ interface HostOptions {
   golden?: Record<string, unknown>;
   config?: Record<string, unknown>;
   termination?: Record<string, unknown>;
+  metadataDelayMs?: number;
 }
 
 async function setupHost(page: Page, options: HostOptions = {}) {
@@ -66,6 +67,8 @@ async function setupHost(page: Page, options: HostOptions = {}) {
     } else if (path === '/api/csrf-token') {
       body = { csrf_token: 'test-token' };
     } else if (path === '/api/metadata') {
+      if (options.metadataDelayMs)
+        await new Promise((resolve) => setTimeout(resolve, options.metadataDelayMs));
       body = {
         platform,
         version: '1.0.0',
@@ -297,6 +300,15 @@ test('Windows Playnite launch is actionable and auto-sync purge is separately co
   await page.getByRole('dialog').getByRole('button', { name: 'Remove auto-synced apps' }).click();
   await expect.poll(() => calls.purgeAutosync).toBe(1);
   await expect(page.getByRole('button', { name: 'Remove auto-synced apps' })).toHaveCount(0);
+});
+
+test('Windows integrations wait for slow host metadata instead of reporting failures', async ({
+  page,
+}) => {
+  await setupHost(page, { metadataDelayMs: 500 });
+  await page.goto('/v2/integrations');
+  await expect(page.getByRole('button', { name: 'Launch Playnite' })).toBeVisible();
+  await expect(page.getByText('Status could not be loaded.', { exact: true })).toHaveCount(0);
 });
 
 test('Lossless picker browses host roots and UNC directories without saving until selected', async ({
