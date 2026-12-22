@@ -92,7 +92,7 @@ jobs:
       build_only: true
       build_tests: true
       release_commit: ${{ github.sha }}
-      # A valid, explicitly non-release version for the existing MSI build checks.
-      release_version: '0.0.1'
+      # The release this branch is based on, so that an installed build only announces later ones.
+      release_version: '2.18.9'
       symbol_product_name: Vibepollo
       symbol_release_prefix: polo
