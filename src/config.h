@@ -37,7 +37,8 @@ namespace config {
   inline std::unordered_map<std::string, std::string> pending_config_settings;
 
   inline constexpr std::array redacted_config = {
-    "csrf_allowed_origins"
+    "csrf_allowed_origins",
+    "webrtc_turn_password"
   };
 
   void log_config_settings(const std::unordered_map<std::string, std::string> &vars, bool save);
@@ -320,7 +321,16 @@ namespace config {
     std::string file_state;
     std::string vibeshine_file_state;
 
+    // IPv4 address offered to browsers outside the LAN. Empty = ask a STUN or TURN server.
     std::string external_ip;
+  };
+
+  // Servers that help browsers outside the LAN reach the host. See webrtc_ice.h.
+  struct webrtc_t {
+    std::string stun_servers;
+    std::string turn_servers;
+    std::string turn_username;
+    std::string turn_password;
   };
 
   struct input_t {
@@ -540,6 +550,7 @@ namespace config {
   // One snapshot of the last completed apply; 0 preserves ENet defaults.
   std::chrono::milliseconds get_control_peer_timeout();
   extern nvhttp_t nvhttp;
+  extern webrtc_t webrtc;
   extern input_t input;
   extern frame_limiter_t frame_limiter;
   extern rtss_t rtss;

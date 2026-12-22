@@ -72,6 +72,7 @@
 #include "webrtc_capture_owner.h"
 #include "video.h"
 #include "video_colorspace.h"
+#include "webrtc_ice.h"
 #include "webrtc_stream.h"
 
 #ifdef _WIN32
@@ -2104,6 +2105,8 @@ namespace webrtc_stream {
 
       std::vector<LocalCandidate> local_candidates;
       std::size_t local_candidate_counter = 0;
+      std::shared_future<std::string> public_ipv4;
+      std::size_t public_candidates_checked = 0;  // how many of local_candidates were looked at
 
       std::shared_ptr<platf::img_t> last_video_frame;
       std::optional<std::chrono::steady_clock::time_point> last_video_push;
@@ -5948,6 +5951,7 @@ namespace webrtc_stream {
     session.state.profile = options.profile;
     session.state.client_name = options.client_name;
     session.state.client_uuid = options.client_uuid;
+    session.public_ipv4 = options.public_ipv4;
     session.video_config = build_video_config(options);
     apply_rtsp_video_overrides(session.video_config, rtsp_config);
     apply_rtx_hdr_stream_policy(session.video_config);
@@ -6668,6 +6672,37 @@ namespace webrtc_stream {
     return true;
   }
 
+  namespace {
+    void append_local_candidate(Session &session, std::string mid, int mline_index, std::string candidate) {
+      Session::LocalCandidate entry;
+      entry.mid = std::move(mid);
+      entry.mline_index = mline_index;
+      entry.candidate = std::move(candidate);
+      entry.index = ++session.local_candidate_counter;
+      session.local_candidates.emplace_back(std::move(entry));
+    }
+
+    // libwebrtc only finds addresses on the LAN. Once the public address is
+    // known, offer it to the browser as well, also for candidates still to come.
+    void append_public_candidates(Session &session) {
+      if (!session.public_ipv4.valid() || session.public_ipv4.wait_for(std::chrono::seconds {0}) != std::future_status::ready) {
+        return;
+      }
+      if (session.public_ipv4.get().empty()) {
+        BOOST_LOG(warning) << "WebRTC: no STUN or TURN server answered, so browsers outside this network may not be able to connect";
+        session.public_ipv4 = {};
+        return;
+      }
+      // The lines added here are walked over too, but have no public counterpart themselves.
+      while (session.public_candidates_checked < session.local_candidates.size()) {
+        const auto &local = session.local_candidates[session.public_candidates_checked++];
+        if (auto candidate = webrtc_ice::public_candidate(local.candidate, session.public_ipv4.get())) {
+          append_local_candidate(session, local.mid, local.mline_index, std::move(*candidate));
+        }
+      }
+    }
+  }  // namespace
+
   bool add_local_candidate(std::string_view id, std::string mid, int mline_index, std::string candidate) {
     std::lock_guard lg {session_mutex};
     auto it = sessions.find(std::string {id});
@@ -6675,12 +6710,7 @@ namespace webrtc_stream {
       return false;
     }
 
-    Session::LocalCandidate entry;
-    entry.mid = std::move(mid);
-    entry.mline_index = mline_index;
-    entry.candidate = std::move(candidate);
-    entry.index = ++it->second.local_candidate_counter;
-    it->second.local_candidates.emplace_back(std::move(entry));
+    append_local_candidate(it->second, std::move(mid), mline_index, std::move(candidate));
     return true;
   }
 
@@ -6745,6 +6775,7 @@ namespace webrtc_stream {
       return {};
     }
 
+    append_public_candidates(it->second);
     std::vector<IceCandidateInfo> results;
     for (const auto &candidate : it->second.local_candidates) {
       if (candidate.index <= since) {

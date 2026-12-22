@@ -7,6 +7,7 @@
 // standard includes
 #include <chrono>
 #include <cstdint>
+#include <future>
 #include <memory>
 #include <optional>
 #include <string>
@@ -43,6 +44,9 @@ namespace webrtc_stream {
       std::optional<std::string> video_pacing_mode;
       std::optional<int> video_pacing_slack_ms;
       std::optional<int> video_max_frame_age_ms;
+
+      // This host's address on the internet, see webrtc_ice::find_public_ipv4().
+      std::shared_future<std::string> public_ipv4;
   };
 
   struct SessionState {
