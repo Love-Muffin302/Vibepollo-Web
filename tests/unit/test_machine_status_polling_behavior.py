@@ -67,6 +67,7 @@ int main() {
   assert(current_app_queries == 1 && destructive_app_queries == 0);
   assert(response_body.at("activeSessions") == 3);
   assert(response_body.at("appRunning") == true);
+  assert(response_body.at("appId") == 44);
   assert(response_body.at("appName") == "Example");
   assert(response_body.at("paused") == false);
 }

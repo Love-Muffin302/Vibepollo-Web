@@ -349,15 +349,17 @@ function unavailableCapabilities(reason: string): WebRtcHostCapabilities {
   };
 }
 
+/** The number the host starts an app by. Its `index` is only the position in the list. */
 function appIdFor(app: AppRecord): number | null {
-  const id = Number(app.index);
+  const id = Number(app.id);
   return Number.isInteger(id) && id > 0 ? id : null;
 }
 
 const launchableApps = computed<LaunchableApp[]>(() =>
   apps.value.flatMap((app) => {
     const id = appIdFor(app);
-    if (id === null) return [];
+    // Remote Input and Remote Monitor are controls for paired Moonlight clients.
+    if (id === null || app['remote-session']) return [];
     return [
       {
         coverUrl: appCoverUrl(app),
@@ -374,10 +376,10 @@ const filteredLaunchableApps = computed(() => {
   return launchableApps.value.filter((app) => app.name.toLocaleLowerCase().includes(query));
 });
 
-const selectedAppId = computed(() => {
-  const id = Number(form.appId);
-  return Number.isInteger(id) && id > 0 ? id : undefined;
-});
+// A saved choice only counts while the host still offers that app.
+const selectedAppId = computed(
+  () => launchableApps.value.find((app) => String(app.id) === form.appId)?.id,
+);
 
 const selectedAppName = computed(() => {
   const selected = launchableApps.value.find((app) => app.id === selectedAppId.value);
@@ -392,14 +394,20 @@ const hasRunningSession = computed(
     Number(sessionStatus.value?.activeSessions ?? 0) > 0,
 );
 
+/** Starting the selected app again goes back to it, because it is still running. */
+const selectedAppRunning = computed(
+  () => selectedAppId.value !== undefined && sessionStatus.value?.appId === selectedAppId.value,
+);
+
+// Only an app can be resumed. An open desktop stream is simply joined.
 const resumeAvailable = computed(
-  () =>
-    selectedAppId.value === undefined &&
-    (Number(sessionStatus.value?.activeSessions ?? 0) > 0 || sessionStatus.value?.paused === true),
+  () => selectedAppId.value === undefined && sessionStatus.value?.appRunning === true,
 );
 
 const primaryActionLabel = computed(() =>
-  resumeAvailable.value ? t('webrtc.resume') : t('ui.browser_stream.start'),
+  resumeAvailable.value || selectedAppRunning.value
+    ? t('webrtc.resume')
+    : t('ui.browser_stream.start'),
 );
 
 const terminateDescription = computed(() =>
@@ -1032,7 +1040,7 @@ async function requestPrimaryAction(): Promise<void> {
     streamError.value = validationError.value || t('ui.browser_stream.errors.unavailable');
     return;
   }
-  if (selectedAppId.value !== undefined && hasRunningSession.value) {
+  if (selectedAppId.value !== undefined && hasRunningSession.value && !selectedAppRunning.value) {
     startAfterTerminate.value = true;
     terminateOpen.value = true;
     return;

@@ -6,6 +6,8 @@ const screenshotDirectory = process.env.VIBEPOLLO_TEST_OUTPUT || process.env.VIB
 
 type SessionPayload = Record<string, unknown>;
 
+const testGameId = 1_234_567_890;
+
 interface BrowserStreamFixtureOptions {
   delayTerminateMs?: number;
   failConnection?: boolean;
@@ -13,6 +15,8 @@ interface BrowserStreamFixtureOptions {
   heldBackEvents?: boolean;
   includeApp?: boolean;
   rejectFullscreen?: boolean;
+  /** The app that runs on the host, or 0 while someone only streams the desktop. */
+  runningAppId?: number;
   runningSession?: boolean;
   unreachableHost?: boolean;
 }
@@ -250,10 +254,32 @@ async function installBrowserStreamFixtures(
       body = { csrf_token: 'browser-stream-test' };
     } else if (path === '/api/apps') {
       body = options.includeApp
-        ? { apps: [{ index: 1, name: 'Test Game', uuid: 'browser-stream-test-app' }] }
+        ? {
+            apps: [
+              {
+                id: String(testGameId),
+                index: 0,
+                name: 'Test Game',
+                uuid: 'browser-stream-test-app',
+              },
+              {
+                id: '2147483506',
+                index: 1,
+                name: 'Remote Input',
+                'remote-session': 'input',
+                uuid: 'browser-stream-test-input',
+              },
+            ],
+          }
         : { apps: [] };
     } else if (path === '/api/session/status') {
-      body = { status: true, activeSessions: sessionRunning ? 1 : 0, appRunning: sessionRunning };
+      const appRunning = sessionRunning && options.runningAppId !== 0;
+      body = {
+        status: true,
+        activeSessions: sessionRunning ? 1 : 0,
+        appRunning,
+        appId: appRunning ? options.runningAppId : 0,
+      };
     } else if (path === '/api/apps/close' && request.method() === 'POST') {
       if (options.delayTerminateMs) {
         await new Promise((resolve) => setTimeout(resolve, options.delayTerminateMs));
@@ -681,6 +707,53 @@ test('browser stream auto fullscreen respects opt-out and retains collapsed stat
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
   await expect(page.locator('#browser-stream-surface')).toBeHidden();
   await expect(streamToggle).toHaveAttribute('aria-expanded', 'false');
+});
+
+test('starts the selected game by the id that the host knows it by', async ({ page }) => {
+  const sessions = await installBrowserStreamFixtures(page, { includeApp: true });
+  await page.goto('/v2/stream');
+  await page.getByRole('option', { name: 'Test Game' }).click();
+  await expect(page.getByRole('option', { name: 'Remote Input' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Start browser stream' }).click();
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+  expect(sessions).toHaveLength(1);
+  expect(sessions[0]).toMatchObject({ app_id: testGameId, resume: false });
+});
+
+test('a saved game that the host no longer offers starts the desktop', async ({ page }) => {
+  const sessions = await installBrowserStreamFixtures(page, { includeApp: true });
+  await page.addInitScript(() =>
+    window.localStorage.setItem('sunshine.webrtc.session_config', JSON.stringify({ appId: '1' })),
+  );
+  await page.goto('/v2/stream');
+  await page.getByRole('button', { name: 'Start browser stream' }).click();
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+  expect(sessions[0]?.app_id).toBeUndefined();
+});
+
+test('goes back to the selected game while it still runs, without ending it', async ({ page }) => {
+  const sessions = await installBrowserStreamFixtures(page, {
+    includeApp: true,
+    runningAppId: testGameId,
+    runningSession: true,
+  });
+  await page.goto('/v2/stream');
+  await page.getByRole('option', { name: 'Test Game' }).click();
+  await page.getByRole('button', { name: 'Resume', exact: true }).click();
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(sessions[0]).toMatchObject({ app_id: testGameId, resume: false });
+});
+
+test('joins an open desktop stream instead of trying to resume an app', async ({ page }) => {
+  const sessions = await installBrowserStreamFixtures(page, {
+    runningAppId: 0,
+    runningSession: true,
+  });
+  await page.goto('/v2/stream');
+  await page.getByRole('button', { name: 'Start browser stream' }).click();
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+  expect(sessions[0]).toMatchObject({ resume: false });
 });
 
 test('browser stream falls back when the browser rejects native fullscreen', async ({ page }) => {

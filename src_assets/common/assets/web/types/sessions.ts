@@ -1,6 +1,7 @@
 export interface SessionStatus {
   activeSessions: number;
   appRunning: boolean;
+  appId: number;
   appName: string;
   paused: boolean;
   lastEncoderProbeFailed: boolean;
