@@ -1,8 +1,9 @@
 /**
  * @file tests/unit/test_webrtc_udp_port.cpp
- * @brief Test the UDP port that all browser streams share, with sockets on this machine.
+ * @brief Test the UDP port that all streams share, with sockets on this machine.
  */
 #include "../tests_common.h"
+#include "src/webrtc_ice.h"
 #include "src/webrtc_udp_port.h"
 
 #include <atomic>
@@ -87,6 +88,19 @@ namespace {
 
   class WebRtcUdpPort: public testing::Test {
   protected:
+    /// Let the browser in that knows this password.
+    std::shared_ptr<void> admit(const credentials_t &credentials, const peer_t &libwebrtc) {
+      return port->admit({
+        [credentials](auto packet) {
+          return webrtc_ice::is_connection_check(packet, credentials);
+        },
+        libwebrtc.address(),
+        [this](const auto &) {
+          ++browsers;
+        },
+      });
+    }
+
     /// Let a browser in, and return the address that libwebrtc sees it at.
     udp::endpoint connect(peer_t &browser, peer_t &libwebrtc, const credentials_t &credentials, std::uint8_t number = 0) {
       const auto check = connection_check(credentials, number);
@@ -95,23 +109,15 @@ namespace {
       return libwebrtc.sender;
     }
 
-    std::shared_ptr<udp_port_t> open_port() {
-      udp_port_t::hooks_t hooks;
-      hooks.on_browser = [this](const auto &) {
-        ++browsers;
-      };
-      return udp_port_t::open({boost::asio::ip::address_v4::loopback(), 0}, std::move(hooks));
-    }
-
     std::atomic<int> browsers = 0;
-    std::shared_ptr<udp_port_t> port = open_port();
+    std::shared_ptr<udp_port_t> port = udp_port_t::open({boost::asio::ip::address_v4::loopback(), 0});
     const udp::endpoint address {boost::asio::ip::address_v4::loopback(), port->number()};
   };
 }  // namespace
 
 TEST_F(WebRtcUdpPort, PassesPacketsBothWays) {
   peer_t browser, libwebrtc;
-  const auto access = port->admit(alice, libwebrtc.address());
+  const auto access = admit(alice, libwebrtc);
   const auto seen_as = connect(browser, libwebrtc, alice);
   EXPECT_NE(seen_as, browser.address());
 
@@ -132,7 +138,7 @@ TEST_F(WebRtcUdpPort, PassesPacketsBothWays) {
 
 TEST_F(WebRtcUdpPort, IgnoresStrangers) {
   peer_t stranger, browser, libwebrtc;
-  const auto access = port->admit(alice, libwebrtc.address());
+  const auto access = admit(alice, libwebrtc);
 
   auto changed = connection_check(alice);
   changed.back() ^= 1;
@@ -151,7 +157,7 @@ TEST_F(WebRtcUdpPort, IgnoresStrangers) {
 
 TEST_F(WebRtcUdpPort, KeepsTheAddressesOfABrowserApart) {
   peer_t wifi, cable, libwebrtc;
-  const auto access = port->admit(alice, libwebrtc.address());
+  const auto access = admit(alice, libwebrtc);
   const auto wifi_seen_as = connect(wifi, libwebrtc, alice, 1);
   const auto cable_seen_as = connect(cable, libwebrtc, alice, 2);
   EXPECT_NE(wifi_seen_as, cable_seen_as);
@@ -168,8 +174,8 @@ TEST_F(WebRtcUdpPort, KeepsTheAddressesOfABrowserApart) {
 
 TEST_F(WebRtcUdpPort, SharesThePortBetweenStreams) {
   peer_t first_browser, second_browser, first_libwebrtc, second_libwebrtc;
-  auto first = port->admit(alice, first_libwebrtc.address());
-  const auto second = port->admit(bob, second_libwebrtc.address());
+  auto first = admit(alice, first_libwebrtc);
+  const auto second = admit(bob, second_libwebrtc);
   const auto first_seen_as = connect(first_browser, first_libwebrtc, alice);
   const auto second_seen_as = connect(second_browser, second_libwebrtc, bob);
 
@@ -188,10 +194,29 @@ TEST_F(WebRtcUdpPort, SharesThePortBetweenStreams) {
   EXPECT_EQ(browsers, 2);
 }
 
+TEST_F(WebRtcUdpPort, PassesOnWhatAStreamSentLast) {
+  peer_t browser, libwebrtc;
+  // The end of the last stream closes the port as well.
+  for (const bool last : {false, true}) {
+    auto access = admit(alice, libwebrtc);
+    const auto seen_as = connect(browser, libwebrtc, alice);
+    if (last) {
+      port.reset();
+    }
+    for (std::uint8_t i = 0; i < 100; ++i) {
+      libwebrtc.send(seen_as, {i});
+    }
+    access.reset();
+    for (std::uint8_t i = 0; i < 100; ++i) {
+      ASSERT_EQ(browser.receive(1s), bytes_t {i}) << last;
+    }
+  }
+}
+
 TEST_F(WebRtcUdpPort, GivesAnAddressToTheStreamThatUsesItNow) {
   peer_t browser, first_libwebrtc, second_libwebrtc;
-  const auto first = port->admit(alice, first_libwebrtc.address());
-  const auto second = port->admit(bob, second_libwebrtc.address());
+  const auto first = admit(alice, first_libwebrtc);
+  const auto second = admit(bob, second_libwebrtc);
   connect(browser, first_libwebrtc, alice);
 
   const auto seen_as = connect(browser, second_libwebrtc, bob);
@@ -204,7 +229,7 @@ TEST_F(WebRtcUdpPort, GivesAnAddressToTheStreamThatUsesItNow) {
 
 TEST_F(WebRtcUdpPort, ForgetsTheAddressThatWasQuietTheLongest) {
   peer_t libwebrtc;
-  const auto access = port->admit(alice, libwebrtc.address());
+  const auto access = admit(alice, libwebrtc);
   std::array<peer_t, 9> places;
   std::array<udp::endpoint, 9> seen_as;
   for (std::uint8_t i = 0; i < 8; ++i) {
@@ -229,8 +254,8 @@ TEST_F(WebRtcUdpPort, GoesOnWhenAPeerIsGone) {
   peer_t browser, libwebrtc;
   auto gone_browser = std::make_unique<peer_t>();
   auto gone_libwebrtc = std::make_unique<peer_t>();
-  const auto access = port->admit(alice, libwebrtc.address());
-  const auto other_access = port->admit(bob, gone_libwebrtc->address());
+  const auto access = admit(alice, libwebrtc);
+  const auto other_access = admit(bob, *gone_libwebrtc);
   const auto seen_as = connect(browser, libwebrtc, alice, 1);
   const auto gone_seen_as = connect(*gone_browser, libwebrtc, alice, 2);
   peer_t unlucky_browser;
@@ -250,7 +275,7 @@ TEST_F(WebRtcUdpPort, GoesOnWhenAPeerIsGone) {
 
 TEST_F(WebRtcUdpPort, StaysOpenAsLongAsAStreamNeedsIt) {
   peer_t browser, libwebrtc;
-  auto access = port->admit(alice, libwebrtc.address());
+  auto access = admit(alice, libwebrtc);
   port.reset();
   connect(browser, libwebrtc, alice);
   EXPECT_THROW((void) udp_port_t::open(address), boost::system::system_error);
@@ -259,19 +284,23 @@ TEST_F(WebRtcUdpPort, StaysOpenAsLongAsAStreamNeedsIt) {
   EXPECT_NO_THROW((void) udp_port_t::open(address));
 }
 
-TEST(WebRtcUdpPortHooks, PreparesItsThread) {
+TEST(WebRtcUdpPortThread, IsPreparedFirst) {
   std::atomic<bool> started = false;
   std::thread::id thread;
   {
-    peer_t browser, libwebrtc;
-    const auto port = udp_port_t::open({boost::asio::ip::address_v4::loopback(), 0}, {.on_start = [&] {
-                                                                                        thread = std::this_thread::get_id();
-                                                                                        started = true;
-                                                                                      },
-                                                                                      .on_browser = {}});
-    const auto access = port->admit(alice, libwebrtc.address());
-    browser.send({boost::asio::ip::address_v4::loopback(), port->number()}, connection_check(alice));
-    EXPECT_FALSE(libwebrtc.receive().empty());
+    peer_t client, stream;
+    const auto port = udp_port_t::open({boost::asio::ip::address_v4::loopback(), 0}, [&] {
+      thread = std::this_thread::get_id();
+      started = true;
+    });
+    const auto access = port->admit({
+      [&](auto) {
+        return started.load();
+      },
+      stream.address(),
+    });
+    client.send({boost::asio::ip::address_v4::loopback(), port->number()}, bytes("hello"));
+    EXPECT_EQ(stream.receive(), bytes("hello"));
   }
   EXPECT_TRUE(started);
   EXPECT_NE(thread, std::this_thread::get_id());

@@ -286,6 +286,20 @@ test('the port list shows where browser streams come in', async ({ page }) => {
   await expect.poll(() => patches).toEqual([{ webrtc_udp_port: 48550 }]);
 });
 
+test('the port list shows the two rules for Moonlight through one port', async ({ page }) => {
+  const patches = await host(page, { port: 47989 }, 'windows');
+  await page.goto('/v2/settings?category=network');
+
+  await expect(rowPorts(page)).toHaveCount(6);
+  await page.locator('#setting-moonlight_single_port').check();
+  const rules = page.locator('.network-port-details__table tbody tr', {
+    hasText: 'Moonlight through one port',
+  });
+  await expect(rules.locator('td:nth-child(2)')).toHaveText(['47991', '47990']);
+  await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+  await expect.poll(() => patches).toEqual([{ moonlight_single_port: true }]);
+});
+
 test('hosts without browser streaming do not offer its servers', async ({ page }) => {
   await host(page, { port: 47989 }, 'linux');
   await page.goto('/v2/settings?category=network');

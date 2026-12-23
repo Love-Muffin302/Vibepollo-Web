@@ -28,7 +28,8 @@ namespace {
     ls.rtsp_source_address = "192.0.2.42";
     ls.gcm_key = crypto::aes_t {0x01, 0x02, 0x03, 0x04};
     ls.iv = crypto::aes_t {0x05, 0x06, 0x07, 0x08};
-    ls.av_ping_payload = "ping-payload";
+    ls.video_ping_payload = "video-payload";
+    ls.audio_ping_payload = "audio-payload";
     ls.control_connect_data = 0xABCDu;
     ls.unique_id = "unique-id";
     ls.client_uuid = "client-uuid";
@@ -83,7 +84,8 @@ TEST(RtspStartupSnapshot, CopiesAllConsumedFields) {
   EXPECT_EQ(clone->rtsp_source_address, source.rtsp_source_address);
   EXPECT_EQ(clone->gcm_key, source.gcm_key);
   EXPECT_EQ(clone->iv, source.iv);
-  EXPECT_EQ(clone->av_ping_payload, source.av_ping_payload);
+  EXPECT_EQ(clone->video_ping_payload, source.video_ping_payload);
+  EXPECT_EQ(clone->audio_ping_payload, source.audio_ping_payload);
   EXPECT_EQ(clone->control_connect_data, source.control_connect_data);
   EXPECT_EQ(clone->unique_id, source.unique_id);
   EXPECT_EQ(clone->client_uuid, source.client_uuid);

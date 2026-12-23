@@ -59,6 +59,12 @@ namespace nvhttp {
    */
   constexpr auto PORT_HTTPS = -5;
 
+  /**
+   * @brief The port that takes in all TCP connections of Moonlight, as a difference from the config port.
+   * @details Only open with the setting moonlight_single_port. See single_port.h.
+   */
+  constexpr auto PORT_SINGLE = 2;
+
   constexpr auto OTP_EXPIRE_DURATION = 180s;
 
   /**
@@ -68,6 +74,16 @@ namespace nvhttp {
    * @examples_end
    */
   void start();
+
+  /// Whether a client came in through the single port, which our end of its connection shows.
+  bool uses_single_port(const boost::asio::ip::tcp::endpoint &local_endpoint);
+
+  /**
+   * @brief The number that a client has to use for one of our ports.
+   * @param port The port, as a difference from the config port.
+   * @param local_endpoint Our end of the client's connection.
+   */
+  std::uint16_t port_for_client(int port, const boost::asio::ip::tcp::endpoint &local_endpoint);
 
   std::string
     get_arg(const args_t &args, const char *name, const char *default_value = nullptr);

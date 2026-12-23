@@ -110,6 +110,7 @@ struct Session {
  std::shared_ptr<SessionDataChannelContext> data_channel_context;
  std::shared_ptr<SessionKeyframeContext> keyframe_context;
  std::shared_ptr<SessionRateContext> rate_context;
+ std::shared_ptr<void> udp_port_access;
  std::shared_ptr<lwrtc_audio_source_t> audio_source;
  std::shared_ptr<lwrtc_video_source_t> video_source;
  std::shared_ptr<lwrtc_encoded_video_source_t> encoded_video_source;
@@ -210,6 +211,8 @@ int main(int argc,char **argv){std::cout.setf(std::ios::unitbuf);using namespace
  for(bool remove_first:{false,true})for(int failure_stage:{-1,2})mixed_callback_tail(1,failure_stage,remove_first,true);
  reset();fail_setup=true;Pause partial_release;release_hook=[&]{partial_release.stop();};auto failed_setup=std::async(std::launch::async,[]{return set_remote_offer("s","offer","offer");});partial_release.reached();auto partial_terminal=std::async(std::launch::async,terminal);wait_closed();const bool partial_waited=partial_terminal.wait_for(40ms)==std::future_status::timeout;const bool partial_untouched=!physical;partial_release.resume();const bool setup_failed=!failed_setup.get();partial_terminal.get();release_hook={};check(setup_failed && partial_waited && partial_untouched && physical && invalid_uses==0,"partial setup reservation spans final wrapper release before terminal recovery");
  if(full_drain){reset();set_remote_offer("s","offer","offer");const auto started=std::chrono::steady_clock::now();terminal();const auto elapsed=std::chrono::steady_clock::now()-started;check(!physical && elapsed>=29s && elapsed<35s && !(host_stream_control::request_ticket()&1),"actual terminal missing completion fails default 30-second drain without recovery");finish();terminal();check(physical && invalid_uses==0,"explicit retry recovers after late completion of default drain");}
+ {reset();ready();auto *closing=peers.back().get();bool closed_first=false;sessions.at("s").udp_port_access={closing,[&](void*){closed_first=closing->closes==1;}};
+  close_session("s");check(closed_first,"the browser can hear about the end through the shared UDP port");}
  reset();ready();close_session("s");check(proc::pauses==1,"target last WebRTC close preserves app pause");
  reset();ready();rtsp_stream::owns_runtime=true;close_session("s");check(proc::pauses==0,"target pending RTSP owner prevents app pause");
  reset();shutdown_all_sessions();finish();check(host_stream_control::state().active==0 && teardown_sessions==0,"all operation and cleanup reservations retire");

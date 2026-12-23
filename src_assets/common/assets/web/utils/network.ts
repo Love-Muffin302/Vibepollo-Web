@@ -17,7 +17,7 @@ export type NetworkPortError =
 export interface NetworkPortRow {
   protocol: 'tcp' | 'udp';
   ports: string;
-  note?: 'moonlight' | 'web-ui' | 'browser-stream';
+  note?: 'moonlight' | 'web-ui' | 'single-port' | 'browser-stream';
 }
 
 export function parseNetworkPort(value: unknown): number | null {
@@ -40,8 +40,12 @@ export function networkPortError(value: unknown): NetworkPortError | undefined {
 }
 
 // browserStreamPort is the setting webrtc_udp_port, or undefined for a host that
-// can't stream to browsers.
-export function networkPortRows(value: unknown, browserStreamPort?: unknown): NetworkPortRow[] {
+// can't stream to browsers. singlePort is the setting moonlight_single_port.
+export function networkPortRows(
+  value: unknown,
+  browserStreamPort?: unknown,
+  singlePort = false,
+): NetworkPortRow[] {
   if (networkPortError(value)) return [];
   const port = parseNetworkPort(value);
   if (port === null) return [];
@@ -52,10 +56,16 @@ export function networkPortRows(value: unknown, browserStreamPort?: unknown): Ne
     { protocol: 'tcp', ports: String(port + 21) },
     { protocol: 'udp', ports: `${port + 9} - ${port + 11}` },
   ];
+  // Empty means the number of the Web UI.
+  const sharedPort = String(parseNetworkPort(browserStreamPort) ?? port + 1);
+  if (singlePort) {
+    rows.push(
+      { protocol: 'tcp', ports: String(port + 2), note: 'single-port' },
+      { protocol: 'udp', ports: sharedPort, note: 'single-port' },
+    );
+  }
   if (browserStreamPort !== undefined) {
-    // Empty means the number of the Web UI.
-    const ports = String(parseNetworkPort(browserStreamPort) ?? port + 1);
-    rows.push({ protocol: 'udp', ports, note: 'browser-stream' });
+    rows.push({ protocol: 'udp', ports: sharedPort, note: 'browser-stream' });
   }
   return rows;
 }

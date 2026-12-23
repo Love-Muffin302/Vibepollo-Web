@@ -5,6 +5,7 @@
 #pragma once
 
 #include "nvhttp_pending_peer.h"
+#include "single_port.h"
 
 #include <Simple-Web-Server/server_https.hpp>
 
@@ -15,6 +16,31 @@
 #endif
 
 namespace nvhttp {
+
+  class SunshineHTTPServer: public SimpleWeb::Server<SimpleWeb::HTTP> {
+  public:
+    /// Look after a connection that another port accepted. It gets closed as long as this server doesn't run.
+    void take(boost::asio::ip::tcp::socket &accepted) {
+      std::lock_guard lock(start_stop_mutex);
+      if (!io_service) {
+        return;
+      }
+      auto connection = create_connection(*io_service);
+      if (single_port::hand_over(accepted, *connection->socket)) {
+        return;
+      }
+      boost::asio::post(*io_service, [this, connection] {
+        auto lock = connection->handler_runner->continue_lock();
+        if (!lock) {
+          return;
+        }
+        boost::asio::ip::tcp::no_delay option(true);
+        SimpleWeb::error_code ec;
+        connection->socket->set_option(option, ec);
+        this->read(std::make_shared<Session>(config.max_request_streambuf_size, connection));
+      });
+    }
+  };
 
   class SunshineHTTPS: public SimpleWeb::HTTPS {
   public:
@@ -47,6 +73,24 @@ namespace nvhttp {
 
     std::function<bool(std::shared_ptr<Request>, SSL *, pending_peer_factory_t)> verify;
     std::function<void(std::shared_ptr<Response>, std::shared_ptr<Request>)> on_verify_failed;
+
+    /// Look after a connection that another port accepted. It gets closed as long as this server doesn't run.
+    void take(boost::asio::ip::tcp::socket &accepted) {
+      std::lock_guard lock(start_stop_mutex);
+      if (!io_service) {
+        return;
+      }
+      auto connection = create_connection(*io_service, context);
+      if (single_port::hand_over(accepted, connection->socket->lowest_layer())) {
+        return;
+      }
+      boost::asio::post(*io_service, [this, connection] {
+        auto lock = connection->handler_runner->continue_lock();
+        if (lock) {
+          this->serve(std::make_shared<Session>(config.max_request_streambuf_size, connection));
+        }
+      });
+    }
 
   protected:
     boost::asio::ssl::context context;
@@ -213,43 +257,47 @@ namespace nvhttp {
         auto session = std::make_shared<Session>(config.max_request_streambuf_size, connection);
 
         if (!ec) {
-          boost::asio::ip::tcp::no_delay option(true);
-          SimpleWeb::error_code ec;
-          session->connection->socket->lowest_layer().set_option(option, ec);
+          this->serve(session);
+        } else if (this->on_error) {
+          this->on_error(session->request, ec);
+        }
+      });
+    }
 
-          session->connection->set_timeout(config.timeout_request);
-          session->connection->socket->async_handshake(boost::asio::ssl::stream_base::server, [this, session](const SimpleWeb::error_code &ec) {
-            session->connection->cancel_timeout();
-            auto lock = session->connection->handler_runner->continue_lock();
-            if (!lock) {
-              return;
+    void serve(const std::shared_ptr<Session> &session) {
+      boost::asio::ip::tcp::no_delay option(true);
+      SimpleWeb::error_code ec;
+      session->connection->socket->lowest_layer().set_option(option, ec);
+
+      session->connection->set_timeout(config.timeout_request);
+      session->connection->socket->async_handshake(boost::asio::ssl::stream_base::server, [this, session](const SimpleWeb::error_code &ec) {
+        session->connection->cancel_timeout();
+        auto lock = session->connection->handler_runner->continue_lock();
+        if (!lock) {
+          return;
+        }
+        if (!ec) {
+          SimpleWeb::error_code remote_endpoint_ec;
+          session->connection->socket->lowest_layer().remote_endpoint(remote_endpoint_ec);
+          if (remote_endpoint_ec) {
+            if (this->on_error) {
+              this->on_error(session->request, remote_endpoint_ec);
             }
-            if (!ec) {
-              SimpleWeb::error_code remote_endpoint_ec;
-              session->connection->socket->lowest_layer().remote_endpoint(remote_endpoint_ec);
-              if (remote_endpoint_ec) {
-                if (this->on_error) {
-                  this->on_error(session->request, remote_endpoint_ec);
-                }
-                return;
-              }
+            return;
+          }
 
-              pending_peer_factory_t make_pending_peer;
+          pending_peer_factory_t make_pending_peer;
 #if defined(__linux__) && !defined(_WIN32)
-              make_pending_peer = [weak = std::weak_ptr<Connection>(session->connection)]() -> std::shared_ptr<pending_peer_t> {
-                if (auto connection = weak.lock()) return std::make_shared<pending_peer_watch_t>(std::move(connection));
-                return {};
-              };
+          make_pending_peer = [weak = std::weak_ptr<Connection>(session->connection)]() -> std::shared_ptr<pending_peer_t> {
+            if (auto connection = weak.lock()) return std::make_shared<pending_peer_watch_t>(std::move(connection));
+            return {};
+          };
 #endif
-              if (verify && !verify(session->request, session->connection->socket->native_handle(), std::move(make_pending_peer))) {
-                this->write(session, on_verify_failed);
-              } else {
-                this->read(session);
-              }
-            } else if (this->on_error) {
-              this->on_error(session->request, ec);
-            }
-          });
+          if (verify && !verify(session->request, session->connection->socket->native_handle(), std::move(make_pending_peer))) {
+            this->write(session, on_verify_failed);
+          } else {
+            this->read(session);
+          }
         } else if (this->on_error) {
           this->on_error(session->request, ec);
         }

@@ -51,6 +51,7 @@ extern "C" {
 #include "hardware_metrics_session.h"
 #include "rtsp.h"
 #include "rtsp_pending_policy.h"
+#include "single_port.h"
 #include "stream.h"
 #include "sync.h"
 #include "thread_pool.h"
@@ -212,7 +213,8 @@ namespace rtsp_stream {
     snapshot->rtsp_source_address = rtsp_source_address;
     snapshot->gcm_key = gcm_key;
     snapshot->iv = iv;
-    snapshot->av_ping_payload = av_ping_payload;
+    snapshot->video_ping_payload = video_ping_payload;
+    snapshot->audio_ping_payload = audio_ping_payload;
     snapshot->control_connect_data = control_connect_data;
     snapshot->unique_id = unique_id;
     snapshot->client_uuid = client_uuid;
@@ -786,15 +788,29 @@ namespace rtsp_stream {
 
       startup_pool.start(1);
 
-      next_socket = std::make_shared<socket_t>(io_context, [this](std::shared_ptr<socket_t> socket, msg_t &&msg) {
-        handle_msg(std::move(socket), std::move(msg));
-      });
+      next_socket = make_socket();
 
       acceptor.async_accept(next_socket->sock, [this](const auto &ec) {
         handle_accept(ec);
       });
 
       return 0;
+    }
+
+    std::shared_ptr<socket_t> make_socket() {
+      return std::make_shared<socket_t>(io_context, [this](std::shared_ptr<socket_t> socket, msg_t &&msg) {
+        handle_msg(std::move(socket), std::move(msg));
+      });
+    }
+
+    /// Look after a connection that another port accepted.
+    void take(tcp::socket &accepted) {
+      auto socket = make_socket();
+      if (!single_port::hand_over(accepted, socket->sock)) {
+        boost::asio::post(io_context, [this, socket] {
+          serve(socket);
+        });
+      }
     }
 
     void handle_msg(std::shared_ptr<socket_t> socket, msg_t &&req) {
@@ -821,7 +837,16 @@ namespace rtsp_stream {
         return;
       }
 
-      auto socket = std::move(next_socket);
+      serve(std::move(next_socket));
+
+      // Queue another asynchronous accept for the next incoming connection
+      next_socket = make_socket();
+      acceptor.async_accept(next_socket->sock, [this](const auto &ec) {
+        handle_accept(ec);
+      });
+    }
+
+    void serve(std::shared_ptr<socket_t> socket) {
       boost::system::error_code remote_ec;
       const auto remote_endpoint = socket->sock.remote_endpoint(remote_ec);
       const auto remote_address = remote_ec ? std::string {} : remote_endpoint.address().to_string();
@@ -845,14 +870,6 @@ namespace rtsp_stream {
         boost::system::error_code ec;
         socket->sock.close(ec);
       }
-
-      // Queue another asynchronous accept for the next incoming connection
-      next_socket = std::make_shared<socket_t>(io_context, [this](std::shared_ptr<socket_t> socket, msg_t &&msg) {
-        handle_msg(std::move(socket), std::move(msg));
-      });
-      acceptor.async_accept(next_socket->sock, [this](const auto &ec) {
-        handle_accept(ec);
-      });
     }
 
     void map(const std::string_view &type, cmd_func_t cb) {
@@ -1932,6 +1949,10 @@ namespace rtsp_stream {
     return server.session_raise(std::move(launch_session));
   }
 
+  void take_connection(tcp::socket &accepted) {
+    server.take(accepted);
+  }
+
   std::string plaintext_route_warning() { return server.plaintext_warning(); }
 
   bool disconnect_game_sessions(const bool lifecycle_lock_held) {
@@ -2238,13 +2259,15 @@ namespace rtsp_stream {
     auto end = std::find(begin, std::end(target), '/');
     std::string_view type {begin, (size_t) std::distance(begin, end)};
 
+    boost::system::error_code local_ec;
+    const auto local_endpoint = socket->sock.local_endpoint(local_ec);
     std::uint16_t port;
     if (type == "audio"sv) {
-      port = net::map_port(stream::AUDIO_STREAM_PORT);
+      port = nvhttp::port_for_client(stream::AUDIO_STREAM_PORT, local_endpoint);
     } else if (type == "video"sv) {
-      port = net::map_port(stream::VIDEO_STREAM_PORT);
+      port = nvhttp::port_for_client(stream::VIDEO_STREAM_PORT, local_endpoint);
     } else if (type == "control"sv) {
-      port = net::map_port(stream::CONTROL_PORT);
+      port = nvhttp::port_for_client(stream::CONTROL_PORT, local_endpoint);
     } else {
       cmd_not_found(server, socket, session, std::move(req));
       return false;
@@ -2270,7 +2293,7 @@ namespace rtsp_stream {
       payload_option.content = connect_data.data();
     } else {
       payload_option.option = const_cast<char *>("X-SS-Ping-Payload");
-      payload_option.content = session->av_ping_payload.data();
+      payload_option.content = (type == "audio"sv ? session->audio_ping_payload : session->video_ping_payload).data();
     }
 
     port_option.next = &payload_option;
@@ -2731,6 +2754,8 @@ namespace rtsp_stream {
     }
 
     auto remote_address = remote_endpoint.address().to_string();
+    boost::system::error_code local_ec;
+    config.single_port = nvhttp::uses_single_port(socket->sock.local_endpoint(local_ec));
 
     const int sequence_number = req->sequenceNumber;
     const std::string client_uuid = session->client_uuid;

@@ -323,6 +323,9 @@ namespace config {
 
     // IPv4 address offered to browsers outside the LAN. Empty = ask a STUN or TURN server.
     std::string external_ip;
+
+    // Also let Moonlight in through a single port number. See single_port.h.
+    bool single_port = false;
   };
 
   // Servers that help browsers outside the LAN reach the host. See webrtc_ice.h.

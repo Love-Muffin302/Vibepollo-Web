@@ -1358,6 +1358,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload));
                         ? (values.webrtc_udp_port ?? '')
                         : undefined
                     "
+                    :single-port="configBoolean(values.moonlight_single_port)"
                     :disabled="fieldIsInactive(field) || fieldDependencyLocked(field)"
                     @update:model-value="values[field.key] = $event"
                   />

@@ -72,7 +72,9 @@ namespace rtsp_stream {
     crypto::aes_t gcm_key;
     crypto::aes_t iv;
 
-    std::string av_ping_payload;
+    // What the client sends first on its connections. They all differ, so one port can take them in.
+    std::string video_ping_payload;
+    std::string audio_ping_payload;
     uint32_t control_connect_data;
 
     std::string device_name;

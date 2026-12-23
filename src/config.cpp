@@ -2143,6 +2143,8 @@ namespace config {
     // A setting that was cleared is missing from the file, so drop the old value first.
     nvhttp.external_ip.clear();
     string_f(vars, "external_ip", nvhttp.external_ip);
+    nvhttp.single_port = false;
+    bool_f(vars, "moonlight_single_port", nvhttp.single_port);
     webrtc = {};
     string_f(vars, "webrtc_stun_servers", webrtc.stun_servers);
     string_f(vars, "webrtc_turn_servers", webrtc.turn_servers);

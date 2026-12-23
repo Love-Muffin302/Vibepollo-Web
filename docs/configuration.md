@@ -2531,6 +2531,42 @@ These settings are host-wide and are not application runtime overrides.
     </tr>
 </table>
 
+### moonlight_single_port
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Lets Moonlight reach the host from outside your network through one port number. Without this option,
+            your router has to forward six of them. The number is the one of [webrtc_udp_port](#webrtc_udp_port),
+            by default 47990, and it takes two rules on your router:
+            <br><br>
+            UDP 47990 to UDP 47990 of the host<br>
+            TCP 47990 to TCP 47991 of the host, which is always [port](#port) + 2
+            <br><br>
+            In Moonlight, enter your address with this number, for example `example.com:47990`. Nothing changes on
+            your own network. If [upnp](#upnp) is enabled, Vibepollo sets up these two rules when it starts, instead
+            of the ones for the usual ports.
+            @note{Only over IPv4, and only with a Moonlight version from February 2023 or later.}
+            @attention{A router can forward this number for TCP only once. The web UI is a separate server on the
+            host, so it is not reachable from outside with the same number. If you open it to the internet, choose a
+            different number for [webrtc_udp_port](#webrtc_udp_port).}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            moonlight_single_port = enabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### origin_web_ui_allowed
 
 <table>
@@ -2748,6 +2784,7 @@ These settings are host-wide and are not application runtime overrides.
             The UDP port that browsers outside your network can stream through (Windows hosts only). To use it,
             forward it on your router to the same number on the host. One port is enough for any number of streams,
             and it is only open while a browser streams. Browsers that cannot use it still try random ports.
+            With [moonlight_single_port](#moonlight_single_port), Moonlight uses it, too.
             <br><br>
             If this option is empty, the port has the same number as the web UI, which is [port](#port) + 1. The web
             UI needs it for TCP and the streams need it for UDP, so one rule for both protocols on your router covers

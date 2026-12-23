@@ -827,12 +827,22 @@ namespace nvhttp {
 
 
   using https_server_t = SunshineHTTPSServer;
-  using http_server_t = SimpleWeb::Server<SimpleWeb::HTTP>;
+  using http_server_t = SunshineHTTPServer;
 
   struct conf_intern_t {
     std::string servercert;
     std::string pkey;
   } conf_intern;
+
+  static std::atomic_bool single_port_open {false};
+
+  bool uses_single_port(const boost::asio::ip::tcp::endpoint &local_endpoint) {
+    return single_port_open && local_endpoint.port() == net::map_port(PORT_SINGLE);
+  }
+
+  std::uint16_t port_for_client(int port, const boost::asio::ip::tcp::endpoint &local_endpoint) {
+    return uses_single_port(local_endpoint) ? confighttp::webrtc_udp_port() : net::map_port(port);
+  }
 
   struct http_encoder_capabilities_t {
     // Keep verification paired with the advertised values. On Windows, the
@@ -3137,7 +3147,9 @@ namespace nvhttp {
         // Generate the unique identifiers for this connection that we will send later during RTSP handshake
         unsigned char raw_payload[8];
         RAND_bytes(raw_payload, sizeof(raw_payload));
-        launch_session->av_ping_payload = util::hex_vec(raw_payload);
+        launch_session->video_ping_payload = util::hex_vec(raw_payload);
+        RAND_bytes(raw_payload, sizeof(raw_payload));
+        launch_session->audio_ping_payload = util::hex_vec(raw_payload);
         RAND_bytes((unsigned char *) &launch_session->control_connect_data, sizeof(launch_session->control_connect_data));
 
         launch_session->iv.resize(16);
@@ -4236,7 +4248,7 @@ namespace nvhttp {
       tree.put("root.appversion", VERSION);
       tree.put("root.GfeVersion", GFE_VERSION);
       tree.put("root.uniqueid", http::unique_id);
-      tree.put("root.HttpsPort", net::map_port(PORT_HTTPS));
+      tree.put("root.HttpsPort", port_for_client(PORT_HTTPS, local_endpoint));
       tree.put("root.HardwareMetricsVersion", metrics_supported ? 1 : 0);
       if constexpr (std::is_same_v<SunshineHTTPS, T>) {
         if (pair_status) {
@@ -4245,7 +4257,8 @@ namespace nvhttp {
           tree.put("root.SleepAllowed", sleep_allowed ? 1 : 0);
         }
       }
-      tree.put("root.ExternalPort", net::map_port(PORT_HTTP));
+      // Clients at home remember this one as well, for when they are somewhere else.
+      tree.put("root.ExternalPort", single_port_open ? confighttp::webrtc_udp_port() : net::map_port(PORT_HTTP));
 
       // Optional Moonlight extension. These describe integration/configuration,
       // not proof that a particular game's limiter was successfully applied.
@@ -4331,7 +4344,10 @@ namespace nvhttp {
       // have that implemented. For now, we will emulate the behavior of GFE+GS-IPv6-Forwarder,
       // which returns 127.0.0.1 as LocalIP for IPv6 connections. Moonlight clients with IPv6
       // support know to ignore this bogus address.
-      if (local_endpoint.address().is_v6() && !local_endpoint.address().to_v6().is_v4_mapped()) {
+      //
+      // The same goes for the single port: a client would combine the address with the number that
+      // it used from outside, and no longer find us at home.
+      if (uses_single_port(local_endpoint) || (local_endpoint.address().is_v6() && !local_endpoint.address().to_v6().is_v4_mapped())) {
         tree.put("root.LocalIP", "127.0.0.1");
       } else {
         tree.put("root.LocalIP", net::addr_to_normalized_string(local_endpoint.address()));
@@ -5326,7 +5342,7 @@ launch_session->exact_target_hold.reset();
             "{}{}:{}",
             launch_session->rtsp_url_scheme,
             net::addr_to_url_escaped_string(request->local_endpoint().address()),
-            static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT))
+            port_for_client(rtsp_stream::RTSP_SETUP_PORT, request->local_endpoint())
           )
         );
         tree.put("root.gamesession", 1);
@@ -5899,7 +5915,7 @@ launch_session->exact_target_hold.reset();
           "{}{}:{}",
           launch_session->rtsp_url_scheme,
           net::addr_to_url_escaped_string(request->local_endpoint().address()),
-          static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT))
+          port_for_client(rtsp_stream::RTSP_SETUP_PORT, request->local_endpoint())
         )
       );
       keep_runtime_overrides = true;
@@ -6642,7 +6658,7 @@ launch_session->exact_target_hold.reset();
         "{}{}:{}",
         launch_session->rtsp_url_scheme,
         net::addr_to_url_escaped_string(request->local_endpoint().address()),
-        static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT))
+        port_for_client(rtsp_stream::RTSP_SETUP_PORT, request->local_endpoint())
       )
     );
     tree.put(std::string {"root."} + std::string {remote_session::stream_start_response_key(launched_from_applist)}, 1);
@@ -7628,6 +7644,27 @@ launch_session->exact_target_hold.reset();
     std::thread ssl {accept_and_run, &https_server};
     std::thread tcp {accept_and_run, &http_server};
 
+    std::optional<single_port::tcp_port_t> moonlight_port;
+    if (config::nvhttp.single_port) {
+      const auto number = net::map_port(PORT_SINGLE);
+      try {
+        moonlight_port.emplace(
+          boost::asio::ip::tcp::endpoint {boost::asio::ip::make_address_v4(net::get_bind_address(net::IPV4)), number},
+          single_port::servers_t {
+            [&](auto &connection) { https_server.take(connection); },
+            [&](auto &connection) { http_server.take(connection); },
+            rtsp_stream::take_connection
+          }
+        );
+        single_port_open = true;
+        const auto outside = confighttp::webrtc_udp_port();
+        BOOST_LOG(info) << "Moonlight can connect from outside with the port number "sv << outside << ", if the router forwards TCP "sv << outside
+                        << " to TCP "sv << number << " and UDP "sv << outside << " to UDP "sv << outside << " of this PC"sv;
+      } catch (const std::exception &err) {
+        BOOST_LOG(error) << "Couldn't open TCP port "sv << number << ", so Moonlight can't connect through a single port: "sv << err.what();
+      }
+    }
+
     std::jthread pairing_expiry_worker([](std::stop_token stop_token) {
       platf::set_thread_name("pair_expiry");
       while (!stop_token.stop_requested()) {
@@ -7666,6 +7703,8 @@ launch_session->exact_target_hold.reset();
       std::lock_guard pairing_lock {pairing_sessions_mutex};
       map_id_sess.clear();
     }
+    single_port_open = false;
+    moonlight_port.reset();
     https_server.stop();
     http_server.stop();
 

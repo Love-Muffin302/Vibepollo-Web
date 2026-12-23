@@ -76,6 +76,7 @@ namespace stream {
     std::string frame_generation_provider;
     std::optional<double> lossless_scaling_target_fps;
     std::optional<int> lossless_scaling_rtss_limit;
+    bool single_port = false;  // The client sends video, audio and control to one port, see single_port.h.
   };
 
   namespace session {

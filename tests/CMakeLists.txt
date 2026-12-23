@@ -740,6 +740,9 @@ sunshine_register_component(NAME test_component_webrtc_udp_port TEST_SOURCE unit
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/webrtc_ice.cpp"
                     "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/webrtc_udp_port.cpp"
     LINK_LIBRARIES Threads::Threads Boost::asio Boost::system nlohmann_json::nlohmann_json OpenSSL::Crypto ${SUNSHINE_TEST_SOCKET_LIBRARIES})
+sunshine_register_component(NAME test_component_single_port TEST_SOURCE unit/test_single_port.cpp
+    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/single_port.cpp"
+    LINK_LIBRARIES Threads::Threads Boost::asio Boost::system ${SUNSHINE_TEST_SOCKET_LIBRARIES})
 sunshine_register_component(NAME test_component_pyrowave_policy TEST_SOURCE unit/test_pyrowave_policy.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/pyrowave_policy.cpp")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -1390,6 +1393,7 @@ sunshine_register_component(NAME test_component_tls_client_identity TEST_SOURCE 
     PRODUCT_SOURCES
         "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/tls_client_identity.cpp"
         "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/tls_client_identity_native.cpp"
+        "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/single_port.cpp"
         "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/http_pairing_policy.cpp"
         "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/crypto.cpp"
     LINK_LIBRARIES nlohmann_json::nlohmann_json sunshine_test_simple_web_headers ${SUNSHINE_TEST_SOCKET_LIBRARIES})

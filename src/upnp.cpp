@@ -114,6 +114,16 @@ namespace upnp {
 #endif
       }
 
+      // One number is enough for Moonlight and browser streams then. The Web Manager only keeps a different one.
+      if (config::nvhttp.single_port) {
+        const auto single = std::to_string(confighttp::webrtc_udp_port());
+        std::erase_if(mappings, [&](const auto &mapping) {
+          return mapping.port.wan != wm_http || single == wm_http;
+        });
+        mappings.emplace_back(mapping_t {{single, std::to_string(net::map_port(nvhttp::PORT_SINGLE)), "TCP"s}, "Sunshine - Moonlight"s});
+        mappings.emplace_back(mapping_t {{single, single, "UDP"s}, "Sunshine - Moonlight"s});
+      }
+
       // Start the mapping thread
       upnp_thread = std::thread {&deinit_t::upnp_thread_proc, this};
     }
@@ -225,7 +235,7 @@ namespace upnp {
         BOOST_LOG(debug) << "Mapping entry not found for "sv << mapping.port.wan;
       } else if (err == UPNPCOMMAND_SUCCESS) {
         // Some routers change the description, so we can't check that here
-        if (!std::strcmp(intClient, lan_addr.c_str())) {
+        if (!std::strcmp(intClient, lan_addr.c_str()) && mapping.port.lan == intPort) {
           if (std::atoi(leaseDuration) == 0) {
             BOOST_LOG(debug) << "Static mapping entry found for "sv << mapping.port.wan;
 

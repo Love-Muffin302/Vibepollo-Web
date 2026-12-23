@@ -1030,6 +1030,7 @@ export const settingsCategories: SettingsCategory[] = [
             ],
             { restartRequired: true },
           ),
+          boolean('moonlight_single_port', { restartRequired: true }),
           number('port', {
             min: NETWORK_PORT_MIN,
             max: NETWORK_PORT_MAX,
@@ -1301,6 +1302,7 @@ export const settingsDefaults: Record<string, unknown> = {
   lossless_scaling_legacy_auto_detect: false,
   address_family: 'ipv4',
   port: 47989,
+  moonlight_single_port: false,
   bind_address: '',
   external_ip: '',
   webrtc_stun_servers: '',
@@ -1333,7 +1335,14 @@ export const knownSettingsKeys = new Set(
 );
 knownSettingsKeys.add('adapter_pnp_id');
 
-export const restartRequiredKeys = new Set(['address_family', 'cert', 'pkey', 'port', 'upnp']);
+export const restartRequiredKeys = new Set([
+  'address_family',
+  'cert',
+  'moonlight_single_port',
+  'pkey',
+  'port',
+  'upnp',
+]);
 
 export function matchesPlatform(
   field: { platform?: SettingsField['platform'] },

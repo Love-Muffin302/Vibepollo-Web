@@ -3274,7 +3274,7 @@ namespace webrtc_stream {
 
       std::array<std::uint8_t, 8> ping_payload {};
       RAND_bytes(ping_payload.data(), static_cast<int>(ping_payload.size()));
-      launch_session->av_ping_payload = util::hex_vec(ping_payload);
+      launch_session->video_ping_payload = util::hex_vec(ping_payload);
       RAND_bytes(
         reinterpret_cast<unsigned char *>(&launch_session->control_connect_data),
         sizeof(launch_session->control_connect_data)
@@ -6061,6 +6061,7 @@ namespace webrtc_stream {
     std::shared_ptr<SessionDataChannelContext> data_channel_context;
     std::shared_ptr<SessionKeyframeContext> keyframe_context;
     std::shared_ptr<SessionRateContext> rate_context;
+    std::shared_ptr<void> udp_port_access;
     std::optional<int> remaining_bitrate_kbps;
 #endif
     bool removed = false;
@@ -6081,6 +6082,7 @@ namespace webrtc_stream {
         data_channel_context = it->second.data_channel_context;
         keyframe_context = it->second.keyframe_context;
         rate_context = it->second.rate_context;
+        udp_port_access = std::move(it->second.udp_port_access);
 #endif
         sessions.erase(it);
 #ifdef SUNSHINE_ENABLE_WEBRTC
@@ -6108,6 +6110,7 @@ namespace webrtc_stream {
     if (rate_context) rate_context->active.store(false, std::memory_order_release);
     peer_lifetime->retire();
     peer_lifetime.reset();
+    udp_port_access.reset();  // Not earlier, because this is how the browser hears about the end.
     if (!last_session && remaining_bitrate_kbps) {
       publish_webrtc_encoder_bitrate(*remaining_bitrate_kbps);
     }
@@ -6681,34 +6684,31 @@ namespace webrtc_stream {
     return true;
   }
 
-  namespace {
-    std::weak_ptr<webrtc_ice::udp_port_t> shared_udp_port;  // guarded by session_mutex
+  std::shared_ptr<webrtc_ice::udp_port_t> open_udp_port(std::uint16_t number) {
+    static std::mutex mutex;
+    static std::weak_ptr<webrtc_ice::udp_port_t> shared;
 
-    /// Open the port that all browser streams share, unless one of them already did.
-    std::shared_ptr<webrtc_ice::udp_port_t> open_udp_port(std::uint16_t number) {
-      auto port = shared_udp_port.lock();
-      if (port) {
-        return port;
-      }
-      try {
-        const auto address = boost::asio::ip::make_address_v4(net::get_bind_address(net::IPV4));
-        webrtc_ice::udp_port_t::hooks_t hooks;
-        hooks.on_start = [] {
-          platf::set_thread_name("webrtc::udp_port");
-          platf::adjust_thread_priority(platf::thread_priority_e::high);
-        };
-        hooks.on_browser = [number](const auto &browser) {
-          BOOST_LOG(info) << "WebRTC: a browser connects from " << browser.address().to_string() << ':' << browser.port() << " to UDP port " << number;
-        };
-        port = webrtc_ice::udp_port_t::open({address, number}, std::move(hooks));
-        shared_udp_port = port;
-        BOOST_LOG(info) << "WebRTC: browsers outside this network can connect to UDP port " << number;
-      } catch (const std::exception &error) {
-        BOOST_LOG(warning) << "WebRTC: couldn't open UDP port " << number << ", so browsers outside this network may not be able to connect: " << error.what();
-      }
+    std::lock_guard lock {mutex};
+    // An earlier stream may still use the number from before the setting was changed.
+    if (auto port = shared.lock(); port && port->number() == number) {
       return port;
     }
+    try {
+      const auto address = boost::asio::ip::make_address_v4(net::get_bind_address(net::IPV4));
+      auto port = webrtc_ice::udp_port_t::open({address, number}, [] {
+        platf::set_thread_name("webrtc::udp_port");
+        platf::adjust_thread_priority(platf::thread_priority_e::high);
+      });
+      shared = port;
+      BOOST_LOG(info) << "Streams from outside this network can come in on UDP port " << number;
+      return port;
+    } catch (const std::exception &error) {
+      BOOST_LOG(warning) << "Couldn't open UDP port " << number << ", so streams from outside this network may not work: " << error.what();
+      return nullptr;
+    }
+  }
 
+  namespace {
     void append_local_candidate(Session &session, std::string mid, int mline_index, std::string candidate) {
       Session::LocalCandidate entry;
       entry.mid = std::move(mid);
@@ -6742,7 +6742,15 @@ namespace webrtc_stream {
       session.udp_port = 0;  // One attempt is enough.
       auto candidate = port ? webrtc_ice::public_candidate(local->candidate, session.public_ipv4.get(), port->number()) : std::nullopt;
       if (candidate) {
-        session.udp_port_access = port->admit(*credentials, *webrtc_ice::lan_endpoint(local->candidate));
+        session.udp_port_access = port->admit({
+          [credentials = *credentials](std::span<const std::uint8_t> packet) {
+            return webrtc_ice::is_connection_check(packet, credentials);
+          },
+          *webrtc_ice::lan_endpoint(local->candidate),
+          [number = port->number()](const auto &browser) {
+            BOOST_LOG(info) << "WebRTC: a browser connects from " << browser.address().to_string() << ':' << browser.port() << " to UDP port " << number;
+          },
+        });
         append_local_candidate(session, local->mid, local->mline_index, std::move(*candidate));
       }
     }

@@ -14,6 +14,7 @@
 #include <fstream>
 #include <future>
 #include <gtest/gtest.h>
+#include <optional>
 #include <src/tls_client_identity_native.h>
 #include <thread>
 
@@ -461,6 +462,20 @@ namespace {
     EXPECT_EQ(get_identity(client).body, first_uuid);
     EXPECT_EQ(get_identity(client).body, first_uuid);
     {
+      // The same through the single port, which only hands the connection over.
+      single_port::tcp_port_t single_port({boost::asio::ip::make_address("127.0.0.1"), 0}, {[&](auto &connection) {
+                                                                                              server.take(connection);
+                                                                                            },
+                                                                                            {},
+                                                                                            {}});
+      SimpleWeb::HTTPS outside_client(io, context);
+      outside_client.lowest_layer().connect({boost::asio::ip::make_address("127.0.0.1"), single_port.number()});
+      outside_client.handshake(boost::asio::ssl::stream_base::client);
+      EXPECT_EQ(get_identity(outside_client).body, first_uuid);
+      EXPECT_EQ(route_requests.back()->remote_endpoint(), outside_client.lowest_layer().local_endpoint());
+      EXPECT_EQ(route_requests.back()->local_endpoint().port(), single_port.number());
+    }
+    {
       std::lock_guard lock(client_mutex);
       clients[0].enabled = false;
     }
@@ -484,9 +499,47 @@ namespace {
     unknown_client.lowest_layer().close();
     server.stop();
     worker.join();
-    ASSERT_EQ(handshakes, 2u);
-    ASSERT_EQ(route_requests.size(), 4u);
+    ASSERT_EQ(handshakes, 3u);
+    ASSERT_EQ(route_requests.size(), 5u);
     EXPECT_NE(route_requests[0], route_requests[1]);
+  }
+
+  TEST(SunshineHTTPServerTest, TakesConnectionsOverWhileItRuns) {
+    const auto localhost = boost::asio::ip::make_address("127.0.0.1");
+    SunshineHTTPServer server;
+    server.config.address = localhost.to_string();
+    server.config.port = 0;
+    server.resource["^/port$"]["GET"] = [](auto response, auto request) {
+      response->write(std::to_string(request->local_endpoint().port()));
+    };
+    std::optional<single_port::tcp_port_t> single_port;
+    single_port.emplace(boost::asio::ip::tcp::endpoint {localhost, 0}, single_port::servers_t {{}, [&](auto &connection) {
+                                                                                                 server.take(connection);
+                                                                                               },
+                                                                                               {}});
+    const auto ask = [&] {
+      boost::asio::io_context io;
+      boost::asio::ip::tcp::socket client(io);
+      client.connect({localhost, single_port->number()});
+      boost::asio::write(client, boost::asio::buffer(std::string {"GET /port HTTP/1.0\r\n\r\n"}));
+      std::string reply;
+      boost::system::error_code error;
+      boost::asio::read(client, boost::asio::dynamic_buffer(reply), error);
+      return reply;
+    };
+
+    EXPECT_EQ(ask(), "");
+    std::promise<void> ready;
+    std::thread worker([&] {
+      server.start([&](auto) {
+        ready.set_value();
+      });
+    });
+    ready.get_future().wait();
+    EXPECT_TRUE(ask().ends_with("\r\n\r\n" + std::to_string(single_port->number())));
+    single_port.reset();
+    server.stop();
+    worker.join();
   }
 
   class NativeTlsClientIdentity: public TlsClientIdentity {

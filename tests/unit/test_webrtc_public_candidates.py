@@ -32,13 +32,16 @@ get = between(source, "  std::vector<IceCandidateInfo> get_local_candidates(std:
 
 program = r"""
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <future>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -70,14 +73,33 @@ namespace webrtc_ice {
     if (answer.empty()) return std::nullopt;
     return "password of " + std::string {answer};
   }
+  bool is_connection_check(std::span<const std::uint8_t> packet, std::string_view credentials) {
+    return std::string_view {reinterpret_cast<const char *>(packet.data()), packet.size()} == credentials;
+  }
 }
 
+struct browser_t {
+  struct address_t {
+    std::string to_string() const { return "198.51.100.9"; }
+  };
+  address_t address() const { return {}; }
+  int port() const { return 50000; }
+};
+
 struct port_t {
-  std::map<std::string, std::string> admitted;
+  struct stream_t {
+    std::function<bool(std::span<const std::uint8_t>)> recognises;
+    webrtc_ice::endpoint_t address;
+    std::function<void(const browser_t &)> on_client;
+  };
+  std::optional<stream_t> admitted;
   int number() const { return 47990; }
-  std::shared_ptr<void> admit(const std::string &credentials, const webrtc_ice::endpoint_t &libwebrtc) {
-    admitted[credentials] = libwebrtc.name;
-    return {this, [this, credentials](void *) { admitted.erase(credentials); }};
+  std::shared_ptr<void> admit(stream_t stream) {
+    admitted = std::move(stream);
+    return {this, [this](void *) { admitted.reset(); }};
+  }
+  bool recognises(std::string_view packet) const {
+    return admitted->recognises({reinterpret_cast<const std::uint8_t *>(packet.data()), packet.size()});
   }
 };
 std::shared_ptr<port_t> udp_port;
@@ -175,11 +197,12 @@ int main() {
   }));
   add_local_candidate("fixed", "0", 0, "lan late");
   CHECK((lines(get_local_candidates("fixed", 8)) == lines_t {"9 0/0 lan late", "10 0/0 public late at 203.0.113.7"}));
-  CHECK((udp_port->admitted == std::map<std::string, std::string> {{"password of fixed", "main"}}));
+  CHECK(udp_port->admitted && udp_port->admitted->address.name == "main");
+  CHECK(udp_port->recognises("password of fixed") && !udp_port->recognises("password of late"));
   CHECK(attempts == 1 && warnings == 1);
   // The way in closes with the session.
   sessions.erase("fixed");
-  CHECK(udp_port->admitted.empty());
+  CHECK(!udp_port->admitted);
 
   // Something else uses the port: the random ones still work, and it isn't tried again and again.
   udp_port.reset();

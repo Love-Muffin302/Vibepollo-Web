@@ -19,6 +19,7 @@
 #include <mutex>
 #include <optional>
 #include <queue>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
@@ -41,6 +42,7 @@ extern "C" {
 
 // local includes
 #include "config.h"
+#include "confighttp.h"
 #include "control_peer_timeout.h"
 #include "crypto.h"
 #include "deferred_stream_start_policy.h"
@@ -65,6 +67,7 @@ extern "C" {
 #include "rtsp_pending_policy.h"
 #include "send_result_observation.h"
 #include "session_history.h"
+#include "single_port.h"
 #include "steam_controller_protocol.h"
 #include "stream.h"
 #include "stream_broadcast_runtime.h"
@@ -79,6 +82,7 @@ extern "C" {
 #include "video_fec_status.h"
 #include "video_pacing_policy.h"
 #include "webrtc_stream.h"
+#include "webrtc_udp_port.h"
 #ifdef _WIN32
   #include "platform/windows/frame_limiter.h"
   #include "platform/windows/display.h"
@@ -668,6 +672,7 @@ namespace stream {
     std::chrono::steady_clock::time_point pingTimeout;
 
     safe::shared_t<broadcast_ctx_t>::ptr_t broadcast_ref;
+    std::vector<std::shared_ptr<void>> single_port_access;  // lets the client in there
 
     boost::asio::ip::address localAddress;
 
@@ -4213,6 +4218,39 @@ namespace stream {
       }
     }
 
+    /// Let the client's packets in on the one port that it was told to send them to.
+    bool admit_through_single_port(session_t &session) {
+      const auto port = webrtc_stream::open_udp_port(confighttp::webrtc_udp_port());
+      if (!port) {
+        return false;
+      }
+
+      // From there they go to the usual ports, as if the client were on this machine.
+      auto address = boost::asio::ip::make_address(net::get_bind_address(net::af_from_enum_string(config::sunshine.address_family)));
+      if (address.is_unspecified()) {
+        address = boost::asio::ip::address_v4::loopback();
+      }
+      const auto admit = [&](std::string_view connection, int to, std::function<bool(std::span<const std::uint8_t>)> recognises) {
+        session.single_port_access.push_back(port->admit({
+          std::move(recognises),
+          {address, net::map_port(to)},
+          [connection, number = port->number()](const auto &client) {
+            BOOST_LOG(info) << "Moonlight's "sv << connection << " connects from "sv << client.address().to_string() << ':' << client.port() << " to UDP port "sv << number;
+          },
+        }));
+      };
+      admit("video"sv, VIDEO_STREAM_PORT, [payload = session.video.ping_payload](auto packet) {
+        return single_port::is_ping(packet, payload);
+      });
+      admit("audio"sv, AUDIO_STREAM_PORT, [payload = session.audio.ping_payload](auto packet) {
+        return single_port::is_ping(packet, payload);
+      });
+      admit("control"sv, CONTROL_PORT, [connect_data = session.control.connect_data](auto packet) {
+        return single_port::is_control_connect(packet, connect_data);
+      });
+      return true;
+    }
+
     int start(session_t &session, const std::string &addr_string) {
       session.input = input::alloc(session.mail, session.config.guide_button, session.config.gcpersist);
       input::update_guide_button_permissions(session.input, session.permission);
@@ -4235,6 +4273,9 @@ namespace stream {
       session.control.expected_peer_address = addr_string;
       session.control.enet_recv_baseline = session.broadcast_ref->control_server._host->totalReceivedPackets;
       BOOST_LOG(debug) << "Expecting incoming session connections from "sv << addr_string;
+      if (session.config.single_port && !admit_through_single_port(session)) {
+        return -1;
+      }
 
 #ifdef _WIN32
       const auto stream_gpu_model = platf::dxgi::current_display_adapter_name();
@@ -4582,7 +4623,7 @@ namespace stream {
       session->video.invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
       session->video.bitrate_events = mail->event<int>(mail::dynamic_bitrate);
       session->video.lowseq = 0;
-      session->video.ping_payload = launch_session.av_ping_payload;
+      session->video.ping_payload = launch_session.video_ping_payload;
       if (config.encryptionFlagsEnabled & SS_ENC_VIDEO) {
         BOOST_LOG(info) << "Video encryption enabled"sv;
         session->video.cipher = crypto::cipher::gcm_t {
@@ -4606,7 +4647,7 @@ namespace stream {
         session->audio.fec_packet.fecHeader.payloadType = 97;
         session->audio.fec_packet.fecHeader.ssrc = 0;
         session->audio.cipher = crypto::cipher::cbc_t {launch_session.gcm_key, true};
-        session->audio.ping_payload = launch_session.av_ping_payload;
+        session->audio.ping_payload = launch_session.audio_ping_payload;
         session->audio.avRiKeyId = util::endian::big(*(std::uint32_t *) launch_session.iv.data());
         session->audio.sequenceNumber = 0;
         session->audio.timestamp = 0;

@@ -775,7 +775,7 @@ On a LAN or VPN, browser and host reach each other without help. Elsewhere, they
 | --- | --- |
 | `webrtc_stun_servers`, `webrtc_turn_servers`, `webrtc_turn_username`, `webrtc_turn_password` | The browser's `iceServers`, and finding the host's public address |
 | `external_ip` | The host's public address, if set |
-| `webrtc_udp_port` | The one port that a router has to forward, by default the web UI's own number |
+| `webrtc_udp_port` | The one port that a router has to forward, by default the web UI's own number. Moonlight can use it, too, see [below](#moonlight-through-one-port) |
 
 The environment variable `SUNSHINE_WEBRTC_ICE_SERVERS` replaces the server settings with a JSON list that is passed on as it is:
 
@@ -807,6 +807,17 @@ What to expect without a forwarded port, by how the routers choose the public po
 These results come from Linux routers in network namespaces with coturn, and with Chromium in place of the host. The host always sends UDP, so a network that blocks UDP can only be on the browser's side, with `?transport=tcp` on the TURN server.
 
 With `webrtc_udp_port` forwarded on the host's router, all of these cases should connect directly: the browser knows in advance where to send, and the host replies to wherever that came from. This was tested with a phone on a mobile network and a host whose home router forwarded only this port, TCP for the page and UDP for the video. It was also tested with two Chromium connections on one PC, where the host never heard of the browser's own candidates. The combinations above weren't tested one by one.
+
+### Moonlight through one port
+
+Moonlight uses six ports: three over TCP (information and apps, the same with a client certificate, RTSP) and three over UDP (video, audio, control). With `moonlight_single_port`, a router needs only one number open for all of them, by default 47990. The usual ports stay open for the home network.
+
+The app takes every port number from the host, so only the host had to change. What it announces depends on the way a client came in (`port_for_client()` in `src/nvhttp.cpp`): whoever asks through the single port gets that number for everything.
+
+- **TCP:** `tcp_port_t` (`src/single_port.cpp`) accepts all connections on the base port + 2, and hands each socket over to the server it is for. The first bytes tell: a TLS handshake, an HTTP request, or anything else for RTSP. The servers keep working with the client's real address, because nothing is relayed. The router forwards the number to this port, not to the web UI, which has the same number for TCP. So the web UI doesn't become reachable.
+- **UDP:** `udp_port_t` is the same port and forwarder that browser streams use. When a stream starts, `admit_through_single_port()` in `src/stream.cpp` tells it how to recognise this client's video, audio and control connection. The host's RTSP answers give the client a random secret for each of them. The first packet has to contain it: the ping payload for video and audio, the connect data for control. The port drops everything else.
+
+Clients have repeated the ping payload since moonlight-common-c of February 2023. Older ones send the same ping for video and audio, so they can't use the single port.
 
 ### Codec selection and browser capability fallback
 

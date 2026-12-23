@@ -18,6 +18,10 @@
 #include "audio.h"
 #include "video.h"
 
+namespace webrtc_ice {
+  class udp_port_t;
+}
+
 namespace webrtc_stream {
   struct SessionOptions {
     bool audio = true;
@@ -141,6 +145,12 @@ namespace webrtc_stream {
   };
 
   std::vector<IceCandidateInfo> get_local_candidates(std::string_view id, std::size_t since);
+
+  /**
+   * @brief Open the UDP port that all streams from outside share, unless one of them already did.
+   * @return Nothing if that fails, e.g. because the port is taken.
+   */
+  std::shared_ptr<webrtc_ice::udp_port_t> open_udp_port(std::uint16_t number);
 
   std::string get_server_cert_fingerprint();
   std::string get_server_cert_pem();

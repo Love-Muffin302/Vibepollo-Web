@@ -768,6 +768,8 @@
     "webrtc_turn_password_desc": "Sent to every browser that starts a stream, so use an account made only for this.",
     "webrtc_udp_port": "UDP port",
     "webrtc_udp_port_desc": "Every browser stream from outside can come in on this port. Leave empty to use the number of the Web UI, so that your router only has to forward one number to this PC, for both TCP and UDP. The router must not change the number.",
+    "moonlight_single_port": "Moonlight through one port",
+    "moonlight_single_port_desc": "Moonlight from outside then needs one port number on your router instead of six. The port list below shows its two rules: forward the UDP number as it is, and the same number for TCP to the TCP port. In Moonlight, enter your address with this number, for example example.com:47990. Moonlight has to be from 2023 or later.",
     "csrf_allowed_origins": "CSRF Allowed Origins",
     "csrf_allowed_origins_desc": "Comma-separated list of additional origins allowed for CSRF protection. Only add origins you trust, including protocol and host, for example https://example.com.",
     "fec_percentage": "FEC Percentage",

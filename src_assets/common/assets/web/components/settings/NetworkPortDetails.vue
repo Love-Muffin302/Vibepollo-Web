@@ -20,6 +20,7 @@ const props = withDefaults(
     describedBy?: string;
     originWebUiAllowed?: unknown;
     browserStreamPort?: unknown;
+    singlePort?: boolean;
     disabled?: boolean;
   }>(),
   {
@@ -27,6 +28,7 @@ const props = withDefaults(
     describedBy: undefined,
     originWebUiAllowed: undefined,
     browserStreamPort: undefined,
+    singlePort: false,
     disabled: false,
   },
 );
@@ -40,7 +42,7 @@ const { t } = useI18n();
 const portError = computed(() => networkPortError(props.modelValue));
 const portErrorKey = computed(() => networkPortErrorKey(portError.value));
 const portRows = computed<NetworkPortRow[]>(() =>
-  networkPortRows(props.modelValue, props.browserStreamPort),
+  networkPortRows(props.modelValue, props.browserStreamPort, props.singlePort),
 );
 const parsedPort = computed(() => parseNetworkPort(props.modelValue));
 const validPort = computed(() => portRows.value.length > 0);
@@ -71,6 +73,7 @@ function rowNote(row: NetworkPortRow): string {
     return customMoonlightPort.value ? t('config.port_http_port_note') : '';
   }
   if (row.note === 'web-ui') return t('config.port_web_ui');
+  if (row.note === 'single-port') return t('config.moonlight_single_port');
   if (row.note === 'browser-stream') return t('ui.settings.groups.network_browser_stream.title');
   return '';
 }
@@ -127,7 +130,7 @@ function onInput(event: Event): void {
         </tr>
       </thead>
       <tbody>
-        <tr v-for="row in portRows" :key="`${row.protocol}-${row.ports}`">
+        <tr v-for="row in portRows" :key="`${row.protocol}-${row.ports}-${row.note}`">
           <th scope="row" :data-label="t('config.port_protocol')">
             {{ t(`config.port_${row.protocol}`) }}
           </th>

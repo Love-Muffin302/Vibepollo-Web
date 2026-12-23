@@ -134,6 +134,18 @@ test('browser streams share the number of the Web UI unless they get their own p
     assert.equal(settingError(field, value, values), 'ui.settings.validation.moonlight_port');
 });
 
+test('the port list names the two ports behind the single one for Moonlight', () => {
+  const singlePort = (browserStreamPort?: unknown, on = true) =>
+    networkPortRows(47989, browserStreamPort, on)
+      .filter((row) => row.note === 'single-port')
+      .map((row) => `${row.protocol} ${row.ports}`);
+  assert.deepEqual(singlePort(''), ['tcp 47991', 'udp 47990']);
+  assert.deepEqual(singlePort(48550), ['tcp 47991', 'udp 48550']);
+  // Moonlight doesn't need a host that can stream to browsers.
+  assert.deepEqual(singlePort(undefined), ['tcp 47991', 'udp 47990']);
+  assert.deepEqual(singlePort('', false), []);
+});
+
 test('STUN and TURN servers are accepted the way the host reads them', () => {
   const stun = settingsFields.get('webrtc_stun_servers');
   const turn = settingsFields.get('webrtc_turn_servers');
